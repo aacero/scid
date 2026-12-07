@@ -1,0 +1,185 @@
+export interface HealthResponse {
+  status: string;
+  version: string;
+  ecoLoaded: boolean;
+  openBases: number;
+}
+
+export interface CatalogDb {
+  id: string;
+  name: string;
+  codec: "SCID5" | "SCID4" | "PGN";
+  sizeBytes: number;
+}
+
+export interface CatalogBook {
+  id: string;
+  name: string;
+  category: string;
+  sizeBytes: number;
+}
+
+export interface OpenBase {
+  baseId: number;
+  id: string;
+  name: string;
+  codec: string;
+  sizeBytes: number;
+  numGames: number;
+  readOnly: boolean;
+  description: string;
+  type: string;
+  openMs?: number;
+}
+
+export interface GameRow {
+  gameNum: number;
+  white: string;
+  black: string;
+  whiteElo: number;
+  blackElo: number;
+  result: string;
+  date: string;
+  eco: string;
+  plyCount: number;
+  event: string;
+  site: string;
+  round: string;
+  flags: string;
+  comments: number;
+  variations: number;
+  nags: number;
+}
+
+export interface GamesPageResponse {
+  baseId: number;
+  filterId: string;
+  sort: string;
+  start: number;
+  total: number;
+  matched: number;
+  games: GameRow[];
+}
+
+export interface RawMoveNode {
+  id: number;
+  ply: number;
+  san: string;
+  uci: string;
+  fen: string;
+  nags: string[];
+  comment: string;
+  preComment?: string;
+  variations?: RawMoveNode[][];
+}
+
+export interface GameDetailResponse {
+  baseId: number;
+  gameNum: number;
+  tags: Record<string, string>;
+  startFen: string;
+  initialPly: number;
+  rootComment: string;
+  eco: string;
+  ecoName: string;
+  moves: RawMoveNode[];
+  pgn: string;
+}
+
+export interface TreeMoveRow {
+  san: string;
+  uci: string;
+  count: number;
+  whiteWins: number;
+  draws: number;
+  blackWins: number;
+  pct: number;
+  scoreWhite: number;
+  drawPct: number;
+  avgElo: number;
+  perfElo: number;
+  avgYear: number;
+  eco: string;
+}
+
+export interface TreeResponse {
+  baseId?: number;
+  cancelled: boolean;
+  reqId: number;
+  cached?: boolean;
+  elapsedMs?: number;
+  totalGames?: number;
+  eco?: string;
+  ecoName?: string;
+  treeFilterId?: string;
+  moves?: TreeMoveRow[];
+}
+
+export interface BookMoveRow {
+  san: string;
+  uci: string;
+  pct: number;
+  score?: number;
+  depth?: number;
+}
+
+export interface BookMovesResponse {
+  book: string;
+  name: string;
+  fen: string;
+  moves: BookMoveRow[];
+}
+
+export interface EngineSpec {
+  id: string;
+  name: string;
+  defaultMultiPV: number;
+  defaultThreads: number;
+  defaultHashMb: number;
+}
+
+export interface EngineInfoEvent {
+  engineId: string;
+  fen: string;
+  depth: number;
+  seldepth: number;
+  multipv: number;
+  scoreCp?: number;
+  scoreMate?: number;
+  bound?: string;
+  nodes: number;
+  nps: number;
+  timeMs: number;
+  pvUci: string[];
+  pvSan: string[];
+}
+
+export interface HeaderSearchParams {
+  player?: string;
+  white?: string;
+  black?: string;
+  event?: string;
+  site?: string;
+  round?: string;
+  dateMin?: string;
+  dateMax?: string;
+  eloMin?: number;
+  eloMax?: number;
+  weloMin?: number;
+  weloMax?: number;
+  beloMin?: number;
+  beloMax?: number;
+  ecoMin?: string;
+  ecoMax?: string;
+  result?: string;
+  flags?: string;
+  filterOp?: "RESET" | "AND" | "OR";
+}
+
+export interface HeaderSearchResponse {
+  baseId: number;
+  filterId: string;
+  matched: number;
+  total: number;
+  elapsedMs: number;
+}

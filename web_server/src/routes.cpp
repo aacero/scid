@@ -1,0 +1,342 @@
+#include "routes.hpp"
+
+#include <nlohmann/json.hpp>
+
+namespace scidweb {
+
+namespace {
+
+void sendJson(httplib::Response& res, int status, const nlohmann::json& body) {
+	res.status = status;
+	res.set_content(body.dump(), "application/json; charset=utf-8");
+}
+
+void sendError(httplib::Response& res, int status, const std::string& msg) {
+	sendJson(res, status, {{"error", msg}});
+}
+
+std::optional<nlohmann::json> parseBody(const httplib::Request& req,
+                                        httplib::Response& res) {
+	try {
+		if (req.body.empty()) return nlohmann::json::object();
+		return nlohmann::json::parse(req.body);
+	} catch (const std::exception& e) {
+		sendError(res, 400, std::string("Invalid JSON body: ") + e.what());
+		return std::nullopt;
+	}
+}
+
+int parseIntParam(const httplib::Request& req, const std::string& key,
+                  int defaultVal) {
+	if (!req.has_param(key)) return defaultVal;
+	try {
+		return std::stoi(req.get_param_value(key));
+	} catch (...) {
+		return defaultVal;
+	}
+}
+
+size_t parseSizeParam(const httplib::Request& req, const std::string& key,
+                      size_t defaultVal) {
+	if (!req.has_param(key)) return defaultVal;
+	try {
+		return static_cast<size_t>(std::stoull(req.get_param_value(key)));
+	} catch (...) {
+		return defaultVal;
+	}
+}
+
+} // namespace
+
+void registerRoutes(httplib::Server& server, BaseManager& bases,
+                    BookManager& books, UciManager& uci) {
+	// Health
+	server.Get("/api/v1/health", [&](const httplib::Request&, httplib::Response& res) {
+		sendJson(res, 200, {
+		    {"status", "ok"},
+		    {"version", SCID_WEB_VERSION},
+		    {"ecoLoaded", bases.ecoLoaded()},
+		    {"openBases", bases.openBaseCount()},
+		});
+	});
+
+	// Catalog: databases
+	server.Get("/api/v1/catalog/databases", [&](const httplib::Request&, httplib::Response& res) {
+		auto entries = bases.catalog();
+		nlohmann::json arr = nlohmann::json::array();
+		for (const auto& e : entries) {
+			arr.push_back({
+			    {"id", e.id},
+			    {"name", e.name},
+			    {"codec", e.codec},
+			    {"sizeBytes", e.sizeBytes},
+			});
+		}
+		sendJson(res, 200, {{"databases", std::move(arr)}});
+	});
+
+	// Catalog: books
+	server.Get("/api/v1/catalog/books", [&](const httplib::Request&, httplib::Response& res) {
+		auto entries = books.catalog();
+		nlohmann::json arr = nlohmann::json::array();
+		for (const auto& e : entries) {
+			arr.push_back({
+			    {"id", e.id},
+			    {"name", e.name},
+			    {"category", e.category},
+			    {"sizeBytes", e.sizeBytes},
+			});
+		}
+		sendJson(res, 200, {{"books", std::move(arr)}});
+	});
+
+	// Engines list
+	server.Get("/api/v1/engines", [&](const httplib::Request&, httplib::Response& res) {
+		sendJson(res, 200, {{"engines", uci.listEngines()}});
+	});
+
+	// Open bases list
+	server.Get("/api/v1/bases", [&](const httplib::Request&, httplib::Response& res) {
+		sendJson(res, 200, {{"bases", bases.listOpenBases()}});
+	});
+
+	// Open a database
+	server.Post("/api/v1/bases/open", [&](const httplib::Request& req, httplib::Response& res) {
+		auto body = parseBody(req, res);
+		if (!body) return;
+		std::string relPath = body->value("path", "");
+		if (relPath.empty()) {
+			sendError(res, 400, "Missing 'path'");
+			return;
+		}
+		std::string err;
+		int status = 200;
+		auto out = bases.openBase(relPath, err, status);
+		if (out.is_null()) {
+			sendError(res, status, err);
+			return;
+		}
+		sendJson(res, status, out);
+	});
+
+	// Close a database
+	server.Post(R"(/api/v1/bases/(\d+)/close)", [&](const httplib::Request& req, httplib::Response& res) {
+		int baseId = std::stoi(req.matches[1]);
+		std::string err;
+		if (!bases.closeBase(baseId, err)) {
+			sendError(res, 404, err);
+			return;
+		}
+		sendJson(res, 200, {{"closed", baseId}});
+	});
+
+	// Windowed games list
+	server.Get(R"(/api/v1/bases/(\d+)/games)", [&](const httplib::Request& req, httplib::Response& res) {
+		int baseId = std::stoi(req.matches[1]);
+		std::string filterId = req.has_param("filterId") ? req.get_param_value("filterId") : "dbfilter";
+		std::string sort = req.has_param("sort") ? req.get_param_value("sort") : "N+";
+		size_t start = parseSizeParam(req, "start", 0);
+		size_t count = parseSizeParam(req, "count", 100);
+
+		std::string err;
+		int status = 200;
+		auto out = bases.listGames(baseId, filterId, sort, start, count, err, status);
+		if (out.is_null()) {
+			sendError(res, status, err);
+			return;
+		}
+		sendJson(res, status, out);
+	});
+
+	// Decode single game (1-based gameNum)
+	server.Get(R"(/api/v1/bases/(\d+)/games/(\d+))", [&](const httplib::Request& req, httplib::Response& res) {
+		int baseId = std::stoi(req.matches[1]);
+		uint32_t gnum = static_cast<uint32_t>(std::stoul(req.matches[2]));
+		std::string err;
+		int status = 200;
+		auto out = bases.getGame(baseId, gnum, err, status);
+		if (out.is_null()) {
+			sendError(res, status, err);
+			return;
+		}
+		sendJson(res, status, out);
+	});
+
+	// Header search
+	server.Post(R"(/api/v1/bases/(\d+)/search/header)", [&](const httplib::Request& req, httplib::Response& res) {
+		int baseId = std::stoi(req.matches[1]);
+		auto body = parseBody(req, res);
+		if (!body) return;
+
+		std::string sessionId = body->value("sessionId", "default");
+		HeaderSearchQuery q;
+		q.player = body->value("player", "");
+		q.white = body->value("white", "");
+		q.black = body->value("black", "");
+		q.event = body->value("event", "");
+		q.site = body->value("site", "");
+		q.round = body->value("round", "");
+		q.dateMin = body->value("dateMin", "");
+		q.dateMax = body->value("dateMax", "");
+		q.eloMin = body->value("eloMin", 0);
+		q.eloMax = body->value("eloMax", 0);
+		q.weloMin = body->value("weloMin", 0);
+		q.weloMax = body->value("weloMax", 0);
+		q.beloMin = body->value("beloMin", 0);
+		q.beloMax = body->value("beloMax", 0);
+		q.ecoMin = body->value("ecoMin", "");
+		q.ecoMax = body->value("ecoMax", "");
+		q.result = body->value("result", "");
+		q.flags = body->value("flags", "");
+		q.filterOp = body->value("filterOp", "RESET");
+
+		std::string err;
+		int status = 200;
+		auto out = bases.searchHeader(baseId, sessionId, q, err, status);
+		if (out.is_null()) {
+			sendError(res, status, err);
+			return;
+		}
+		sendJson(res, status, out);
+	});
+
+	// Reset header filter
+	server.Post(R"(/api/v1/bases/(\d+)/search/reset)", [&](const httplib::Request& req, httplib::Response& res) {
+		int baseId = std::stoi(req.matches[1]);
+		auto body = parseBody(req, res);
+		if (!body) return;
+		std::string sessionId = body->value("sessionId", "default");
+		std::string err;
+		int status = 200;
+		auto out = bases.resetFilter(baseId, sessionId, err, status);
+		if (out.is_null()) {
+			sendError(res, status, err);
+			return;
+		}
+		sendJson(res, status, out);
+	});
+
+	// Opening Tree query
+	server.Post(R"(/api/v1/bases/(\d+)/tree)", [&](const httplib::Request& req, httplib::Response& res) {
+		int baseId = std::stoi(req.matches[1]);
+		auto body = parseBody(req, res);
+		if (!body) return;
+
+		std::string fen = body->value("fen", "");
+		if (fen.empty()) {
+			sendError(res, 400, "Missing 'fen'");
+			return;
+		}
+		std::string sessionId = body->value("sessionId", "default");
+		uint64_t reqId = body->value("reqId", uint64_t(0));
+		std::string headerFilterId = body->value("filterId", "");
+		std::string sortBy = body->value("sort", "frequency");
+		bool applyToFilter = body->value("applyToFilter", false);
+
+		std::string err;
+		int status = 200;
+		auto out = bases.queryTree(baseId, fen, sessionId, reqId, headerFilterId,
+		                           sortBy, applyToFilter, err, status);
+		if (out.is_null()) {
+			sendError(res, status, err);
+			return;
+		}
+		sendJson(res, status, out);
+	});
+
+	// ECO lookup
+	server.Get("/api/v1/eco", [&](const httplib::Request& req, httplib::Response& res) {
+		if (!req.has_param("fen")) {
+			sendError(res, 400, "Missing 'fen' query param");
+			return;
+		}
+		std::string err;
+		auto out = bases.lookupEco(req.get_param_value("fen"), err);
+		if (out.is_null()) {
+			sendError(res, 400, err);
+			return;
+		}
+		sendJson(res, 200, out);
+	});
+
+	// Polyglot book moves
+	server.Get("/api/v1/books/moves", [&](const httplib::Request& req, httplib::Response& res) {
+		if (!req.has_param("book") || !req.has_param("fen")) {
+			sendError(res, 400, "Missing 'book' or 'fen' query param");
+			return;
+		}
+		std::string err;
+		auto out = books.queryMoves(req.get_param_value("book"),
+		                            req.get_param_value("fen"), err);
+		if (out.is_null()) {
+			sendError(res, 404, err);
+			return;
+		}
+		sendJson(res, 200, out);
+	});
+
+	// Engine SSE stream
+	server.Get("/api/v1/engine/stream", [&](const httplib::Request& req, httplib::Response& res) {
+		std::string sessionId = req.has_param("sessionId")
+		                            ? req.get_param_value("sessionId")
+		                            : "default";
+		res.set_header("Cache-Control", "no-cache");
+		res.set_header("Connection", "keep-alive");
+		res.set_header("X-Accel-Buffering", "no");
+
+		res.set_chunked_content_provider(
+		    "text/event-stream",
+		    [&uci, sessionId](size_t, httplib::DataSink& sink) {
+			    SseEvent ev;
+			    if (!uci.waitEvent(sessionId, ev, 10000)) {
+				    sink.done();
+				    return false;
+			    }
+			    std::string chunk;
+			    if (ev.event == "ping") {
+				    chunk = ": keepalive\n\n";
+			    } else {
+				    chunk = "event: " + ev.event + "\ndata: " + ev.data + "\n\n";
+			    }
+			    return sink.write(chunk.data(), chunk.size());
+		    });
+	});
+
+	// Engine start/update analysis
+	server.Post("/api/v1/engine/analyze", [&](const httplib::Request& req, httplib::Response& res) {
+		auto body = parseBody(req, res);
+		if (!body) return;
+
+		std::string sessionId = body->value("sessionId", "default");
+		std::string engineId = body->value("engineId", "");
+		std::string fen = body->value("fen", "");
+		int multipv = body->value("multipv", 0);
+		int threads = body->value("threads", 0);
+		int hashMb = body->value("hashMb", 0);
+
+		if (engineId.empty() || fen.empty()) {
+			sendError(res, 400, "Missing 'engineId' or 'fen'");
+			return;
+		}
+		std::string err;
+		if (!uci.startAnalysis(sessionId, engineId, fen, multipv, threads,
+		                       hashMb, err)) {
+			sendError(res, 400, err);
+			return;
+		}
+		sendJson(res, 200, {{"ok", true}, {"engineId", engineId}});
+	});
+
+	// Engine stop
+	server.Post("/api/v1/engine/stop", [&](const httplib::Request& req, httplib::Response& res) {
+		auto body = parseBody(req, res);
+		if (!body) return;
+		std::string sessionId = body->value("sessionId", "default");
+		uci.stopAnalysis(sessionId);
+		sendJson(res, 200, {{"ok", true}});
+	});
+
+	(void)parseIntParam;
+}
+
+} // namespace scidweb

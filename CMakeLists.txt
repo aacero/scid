@@ -84,3 +84,8 @@ if(GTEST)
   include(CTest)
   add_subdirectory(gtest)
 endif()
+
+option(BUILD_WEB_UI "Build native C++20 scid-web HTTP/SSE server" OFF)
+if(BUILD_WEB_UI)
+  add_subdirectory(web_server)
+endif()

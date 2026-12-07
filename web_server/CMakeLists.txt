@@ -1,0 +1,98 @@
+# Copyright (C) 2026 Tony Acero
+# This file is part of Scid (Shane's Chess Information Database).
+# Licensed under the GNU General Public License v2+.
+
+cmake_minimum_required(VERSION 3.15)
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  project(scid-web LANGUAGES CXX)
+endif()
+set(CMAKE_CXX_STANDARD 20 CACHE STRING "")
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(NOT TARGET polyglot)
+  file(GLOB POLYGLOT_SRC ${CMAKE_CURRENT_SOURCE_DIR}/../src/polyglot/*.cpp)
+  add_library(polyglot STATIC ${POLYGLOT_SRC})
+endif()
+
+include(FetchContent)
+
+FetchContent_Declare(
+  httplib
+  GIT_REPOSITORY https://github.com/yhirose/cpp-httplib.git
+  GIT_TAG        v0.18.3
+  GIT_SHALLOW    TRUE
+)
+
+FetchContent_Declare(
+  nlohmann_json
+  GIT_REPOSITORY https://github.com/nlohmann/json.git
+  GIT_TAG        v3.11.3
+  GIT_SHALLOW    TRUE
+)
+
+set(HTTPLIB_INSTALL OFF CACHE BOOL "" FORCE)
+set(HTTPLIB_TEST OFF CACHE BOOL "" FORCE)
+set(JSON_BuildTests OFF CACHE BOOL "" FORCE)
+set(JSON_Install OFF CACHE BOOL "" FORCE)
+
+FetchContent_MakeAvailable(httplib nlohmann_json)
+
+find_package(Threads REQUIRED)
+
+# Tcl-free SCID C++20 core library
+set(SCID_CORE_SRC
+  ${CMAKE_CURRENT_SOURCE_DIR}/../src/codec_scid4.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../src/scidbase.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../src/sortcache.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../src/stored.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../src/game.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../src/position.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../src/textbuf.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../src/misc.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../src/searchindex.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../src/pbook.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../src/filter.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../src/matsig.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../src/spellchk.cpp
+)
+
+add_library(scid_core STATIC ${SCID_CORE_SRC})
+target_include_directories(scid_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+target_link_libraries(scid_core PUBLIC polyglot Threads::Threads)
+
+# Shared backend library (linked by both scid-web binary and unit tests)
+set(SCID_WEB_LIB_SRC
+  src/config.cpp
+  src/game_json.cpp
+  src/base_manager.cpp
+  src/book_manager.cpp
+  src/uci_manager.cpp
+  src/routes.cpp
+)
+
+add_library(scid_web_lib STATIC ${SCID_WEB_LIB_SRC})
+target_include_directories(scid_web_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(scid_web_lib PUBLIC
+  scid_core
+  httplib::httplib
+  nlohmann_json::nlohmann_json
+  Threads::Threads
+)
+target_compile_definitions(scid_web_lib PUBLIC SCID_WEB_VERSION="0.1.0")
+
+add_executable(scid-web src/main.cpp)
+target_link_libraries(scid-web PRIVATE scid_web_lib)
+set_target_properties(scid-web PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+
+install(TARGETS scid-web DESTINATION bin)
+
+if(GTEST)
+  add_executable(scid_web_tests tests/test_web_backend.cpp)
+  target_link_libraries(scid_web_tests PRIVATE scid_web_lib gtest_main)
+  target_compile_definitions(scid_web_tests PRIVATE
+    SCID_REPO_DIR="${CMAKE_CURRENT_SOURCE_DIR}/.."
+  )
+  set_target_properties(scid_web_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+  include(GoogleTest)
+  gtest_discover_tests(scid_web_tests)
+endif()
