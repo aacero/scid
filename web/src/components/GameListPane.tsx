@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { api } from "../api/client";
 import type { GameRow } from "../api/types";
+import { PaneDragHandle } from "./DockWorkspace";
 
 interface GameListPaneProps {
   baseId: number | null;
@@ -169,6 +170,7 @@ export function GameListPane({
     >
       <div className="pane-header">
         <div className="gamelist-controls">
+          <PaneDragHandle paneId="gamelist" />
           <button
             type="button"
             className="btn btn-icon"

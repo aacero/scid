@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import type { GameTree, TreeMoveNode } from "../chess/tree";
+import { PaneDragHandle } from "./DockWorkspace";
 
 interface NotationPaneProps {
   tree: GameTree;
@@ -92,9 +93,12 @@ export function NotationPane({
       aria-label="Game Notation"
     >
       <div className="pane-header">
-        <span className="pane-title">
-          Notation {tree.gameNum ? `· Game #${tree.gameNum}` : ""}
-        </span>
+        <div className="pane-title-group">
+          <PaneDragHandle paneId="notation" />
+          <span className="pane-title">
+            Notation {tree.gameNum ? `· Game #${tree.gameNum}` : ""}
+          </span>
+        </div>
         {tags.Result && <span className="badge num">{tags.Result}</span>}
       </div>
 

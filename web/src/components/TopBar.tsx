@@ -1,4 +1,5 @@
 import type { OpenBase } from "../api/types";
+import { LAYOUT_PRESETS, type LayoutPresetId } from "../layout/dockLayout";
 
 interface TopBarProps {
   bases: OpenBase[];
@@ -9,6 +10,8 @@ interface TopBarProps {
   onOpenSearch: () => void;
   theme: "auto" | "dark" | "light";
   onCycleTheme: () => void;
+  onApplyPreset: (presetId: LayoutPresetId) => void;
+  onResetLayout: () => void;
   filterSummary?: string;
   onResetFilter?: () => void;
 }
@@ -28,6 +31,8 @@ export function TopBar({
   onOpenSearch,
   theme,
   onCycleTheme,
+  onApplyPreset,
+  onResetLayout,
   filterSummary,
   onResetFilter,
 }: TopBarProps) {
@@ -95,6 +100,14 @@ export function TopBar({
         <button
           type="button"
           className="btn"
+          popoverTarget="layout-popover"
+          title="Layout presets and reset"
+        >
+          Layout
+        </button>
+        <button
+          type="button"
+          className="btn"
           onClick={onCycleTheme}
           title="Switch color scheme"
         >
@@ -108,6 +121,39 @@ export function TopBar({
         >
           ?
         </button>
+      </div>
+
+      <div id="layout-popover" popover="auto" className="layout-popover">
+        <div className="layout-popover-head">
+          <h3>Workbench Layout</h3>
+          <button
+            type="button"
+            className="btn"
+            popoverTarget="layout-popover"
+            popoverTargetAction="hide"
+            onClick={onResetLayout}
+          >
+            Reset
+          </button>
+        </div>
+        <p className="layout-popover-hint">
+          Drag <strong>⋮⋮</strong> on any pane header to move (edges split, center swaps). Drag borders to resize; double-click a border to equalize.
+        </p>
+        <div className="layout-preset-list">
+          {LAYOUT_PRESETS.map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              className="layout-preset-btn"
+              popoverTarget="layout-popover"
+              popoverTargetAction="hide"
+              onClick={() => onApplyPreset(preset.id)}
+            >
+              <strong>{preset.label}</strong>
+              <span>{preset.description}</span>
+            </button>
+          ))}
+        </div>
       </div>
 
       <div id="shortcuts-popover" popover="auto" className="shortcuts-popover">

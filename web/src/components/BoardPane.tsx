@@ -4,6 +4,7 @@ import type { Api } from "chessground/api";
 import type { DrawShape } from "chessground/draw";
 import type { Key } from "chessground/types";
 import { legalDestsForFen, uciToKeys } from "../chess/tree";
+import { PaneDragHandle } from "./DockWorkspace";
 
 interface BoardPaneProps {
   fen: string;
@@ -182,150 +183,148 @@ export function BoardPane({
 
   return (
     <section className="pane board-pane" aria-label="Chessboard">
-      <div className="player-strip">
-        <span className="player-name">
-          {topPlayer.color} {topPlayer.name}
-        </span>
-        {topPlayer.elo && <span className="player-elo num">{topPlayer.elo}</span>}
-      </div>
-
-      <div className="board-stage">
-        <div
-          className={`eval-bar ${orientation === "black" ? "flipped" : ""}`}
-          title={`Evaluation: ${evalMate !== undefined ? `Mate ${evalMate}` : `${((evalCp ?? 0) / 100).toFixed(2)}`}`}
-        >
-          <div
-            className="eval-fill-white"
-            style={{ blockSize: `${whitePct}%` }}
-          />
-          {!whiteAhead && (
-            <span
-              className={`eval-label ${orientation === "white" ? "top" : "bottom"}`}
-            >
-              {evalText}
-            </span>
-          )}
-          {whiteAhead && (
-            <span
-              className={`eval-label ${orientation === "white" ? "bottom" : "top"}`}
-            >
-              {evalText}
+      <div className="pane-header">
+        <div className="pane-title-group">
+          <PaneDragHandle paneId="board" />
+          <span className="pane-title">Board</span>
+          {eco && (
+            <span className="board-header-eco" title={ecoName}>
+              <span className="eco-code">{eco}</span>
+              {ecoName && <span className="eco-name">{ecoName}</span>}
             </span>
           )}
         </div>
-
-        <div className="cg-frame">
-          <div ref={boardRef} className="cg-wrap" />
-        </div>
+        {copiedMsg && <span className="badge">{copiedMsg}</span>}
       </div>
 
-      <div className="board-footer">
+      <div className="board-pane-body">
         <div className="player-strip">
           <span className="player-name">
-            {bottomPlayer.color} {bottomPlayer.name}
+            {topPlayer.color} {topPlayer.name}
           </span>
-          {bottomPlayer.elo && (
-            <span className="player-elo num">{bottomPlayer.elo}</span>
-          )}
+          {topPlayer.elo && <span className="player-elo num">{topPlayer.elo}</span>}
         </div>
 
-        <div className="eco-strip">
-          {eco ? (
-            <>
-              <span className="eco-code">{eco}</span>
-              <span className="eco-name" title={ecoName}>
-                {ecoName}
+        <div className="board-stage">
+          <div
+            className={`eval-bar ${orientation === "black" ? "flipped" : ""}`}
+            title={`Evaluation: ${evalMate !== undefined ? `Mate ${evalMate}` : `${((evalCp ?? 0) / 100).toFixed(2)}`}`}
+          >
+            <div
+              className="eval-fill-white"
+              style={{ blockSize: `${whitePct}%` }}
+            />
+            {!whiteAhead && (
+              <span
+                className={`eval-label ${orientation === "white" ? "top" : "bottom"}`}
+              >
+                {evalText}
               </span>
-            </>
-          ) : (
-            <span>Ready — drag pieces or click Tree / Book moves</span>
-          )}
-          {copiedMsg && (
-            <span className="badge" style={{ marginInlineStart: "auto" }}>
-              {copiedMsg}
-            </span>
-          )}
-        </div>
-
-        <div className="transport-bar">
-          <div className="transport-group">
-            <button
-              type="button"
-              className="btn btn-icon"
-              onClick={onStart}
-              title="Start (Home)"
-            >
-              |&lt;
-            </button>
-            <button
-              type="button"
-              className="btn btn-icon"
-              onClick={onBack}
-              title="Back (←)"
-            >
-              &lt;
-            </button>
-            <button
-              type="button"
-              className="btn btn-icon"
-              onClick={onForward}
-              title="Forward (→)"
-            >
-              &gt;
-            </button>
-            <button
-              type="button"
-              className="btn btn-icon"
-              onClick={onEnd}
-              title="End (End)"
-            >
-              &gt;|
-            </button>
+            )}
+            {whiteAhead && (
+              <span
+                className={`eval-label ${orientation === "white" ? "bottom" : "top"}`}
+              >
+                {evalText}
+              </span>
+            )}
           </div>
 
-          <div className="transport-group">
-            <button
-              type="button"
-              className="btn"
-              onClick={onFlip}
-              title="Flip board (f)"
-            >
-              Flip
-            </button>
-            <button
-              type="button"
-              className={`btn ${showArrows ? "btn-active" : ""}`}
-              onClick={() => setShowArrows((v) => !v)}
-              title="Toggle engine & tree arrows"
-            >
-              Arrows
-            </button>
-            <button
-              type="button"
-              className="btn"
-              onClick={onResetBoard}
-              title="Clear to starting position"
-            >
-              New
-            </button>
-            <button
-              type="button"
-              className="btn"
-              onClick={() => copyText("FEN", fen)}
-              title="Copy current FEN"
-            >
-              FEN
-            </button>
-            {pgn && (
+          <div className="cg-frame">
+            <div ref={boardRef} className="cg-wrap" />
+          </div>
+        </div>
+
+        <div className="board-footer">
+          <div className="player-strip">
+            <span className="player-name">
+              {bottomPlayer.color} {bottomPlayer.name}
+            </span>
+            {bottomPlayer.elo && (
+              <span className="player-elo num">{bottomPlayer.elo}</span>
+            )}
+          </div>
+
+          <div className="transport-bar">
+            <div className="transport-group">
+              <button
+                type="button"
+                className="btn btn-icon"
+                onClick={onStart}
+                title="Start (Home)"
+              >
+                |&lt;
+              </button>
+              <button
+                type="button"
+                className="btn btn-icon"
+                onClick={onBack}
+                title="Back (←)"
+              >
+                &lt;
+              </button>
+              <button
+                type="button"
+                className="btn btn-icon"
+                onClick={onForward}
+                title="Forward (→)"
+              >
+                &gt;
+              </button>
+              <button
+                type="button"
+                className="btn btn-icon"
+                onClick={onEnd}
+                title="End (End)"
+              >
+                &gt;|
+              </button>
+            </div>
+
+            <div className="transport-group">
               <button
                 type="button"
                 className="btn"
-                onClick={() => copyText("PGN", pgn)}
-                title="Copy full PGN"
+                onClick={onFlip}
+                title="Flip board (f)"
               >
-                PGN
+                Flip
               </button>
-            )}
+              <button
+                type="button"
+                className={`btn ${showArrows ? "btn-active" : ""}`}
+                onClick={() => setShowArrows((v) => !v)}
+                title="Toggle engine & tree arrows"
+              >
+                Arrows
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={onResetBoard}
+                title="Clear to starting position"
+              >
+                New
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => copyText("FEN", fen)}
+                title="Copy current FEN"
+              >
+                FEN
+              </button>
+              {pgn && (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => copyText("PGN", pgn)}
+                  title="Copy full PGN"
+                >
+                  PGN
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </div>

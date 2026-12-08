@@ -4,6 +4,7 @@ import type {
   CatalogBook,
   TreeResponse,
 } from "../api/types";
+import { PaneDragHandle } from "./DockWorkspace";
 
 interface ExplorerPaneProps {
   activeTab: "tree" | "book";
@@ -63,7 +64,9 @@ export function ExplorerPane({
       aria-label="Opening Explorer"
     >
       <div className="pane-header">
-        <div className="tab-strip" role="tablist">
+        <div className="pane-title-group">
+          <PaneDragHandle paneId="explorer" />
+          <div className="tab-strip" role="tablist">
           <button
             type="button"
             role="tab"
@@ -82,6 +85,7 @@ export function ExplorerPane({
           >
             Polyglot Book
           </button>
+          </div>
         </div>
 
         {activeTab === "tree" && (

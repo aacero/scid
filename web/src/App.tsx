@@ -26,6 +26,20 @@ import { ExplorerPane } from "./components/ExplorerPane";
 import { GameListPane } from "./components/GameListPane";
 import { CatalogDialog } from "./components/CatalogDialog";
 import { HeaderSearchDialog } from "./components/HeaderSearchDialog";
+import { DockWorkspace } from "./components/DockWorkspace";
+import {
+  LAYOUT_PRESETS,
+  createDefaultLayout,
+  equalizeSplitBoundary,
+  loadSavedLayout,
+  movePane,
+  resizeSplit,
+  saveLayout,
+  type DockNode,
+  type DropZone,
+  type LayoutPresetId,
+  type PaneId,
+} from "./layout/dockLayout";
 
 function makeSessionId(): string {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
@@ -72,6 +86,47 @@ export function App() {
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [gameListCollapsed, setGameListCollapsed] = useState(false);
+  const [layout, setLayout] = useState<DockNode>(() => loadSavedLayout());
+
+  useEffect(() => {
+    saveLayout(layout);
+  }, [layout]);
+
+  const handleResizeSplit = useCallback(
+    (splitId: string, index: number, nextPair: [number, number]) => {
+      setLayout((prev) => resizeSplit(prev, splitId, index, nextPair));
+    },
+    []
+  );
+
+  const handleEqualizeSplit = useCallback((splitId: string, index: number) => {
+    setLayout((prev) => equalizeSplitBoundary(prev, splitId, index));
+  }, []);
+
+  const handleMovePane = useCallback(
+    (sourceId: PaneId, targetId: PaneId, zone: DropZone) => {
+      setLayout((prev) => movePane(prev, sourceId, targetId, zone));
+    },
+    []
+  );
+
+  const handleApplyPreset = useCallback((presetId: LayoutPresetId) => {
+    const preset = LAYOUT_PRESETS.find((p) => p.id === presetId);
+    if (preset) {
+      setLayout(preset.create());
+      setGameListCollapsed(false);
+    }
+  }, []);
+
+  const handleResetLayout = useCallback(() => {
+    setLayout(createDefaultLayout());
+    setGameListCollapsed(false);
+  }, []);
+
+  const collapsedPanes = useMemo(
+    () => (gameListCollapsed ? new Set<PaneId>(["gamelist"]) : new Set<PaneId>()),
+    [gameListCollapsed]
+  );
 
   // Current game tree & cursor
   const [gameTree, setGameTree] = useState<GameTree>(() => createEmptyTree());
@@ -316,8 +371,10 @@ export function App() {
   // Global keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
+      const targetEl = e.target as HTMLElement | null;
+      const tag = targetEl?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (targetEl?.getAttribute("role") === "separator") return;
       if (catalogOpen || searchOpen) return;
 
       if (e.key === "ArrowRight") {
@@ -460,8 +517,107 @@ export function App() {
           .join(" + ")
       : undefined;
 
+  const renderPane = (paneId: PaneId) => {
+    switch (paneId) {
+      case "board":
+        return (
+          <BoardPane
+            fen={currentFen}
+            lastMoveUci={currentNode.uci}
+            orientation={orientation}
+            onFlip={() =>
+              setOrientation((o) => (o === "white" ? "black" : "white"))
+            }
+            onUserMove={handlePlayMove}
+            onStart={handleStart}
+            onBack={handleBack}
+            onForward={handleForward}
+            onEnd={handleEnd}
+            onResetBoard={() => {
+              setGameTree(createEmptyTree());
+              setCurrentNodeId("root");
+              setSelectedGameNum(null);
+            }}
+            tags={gameTree.tags}
+            pgn={gameTree.pgn}
+            eco={ecoInfo.eco}
+            ecoName={ecoInfo.name}
+            evalCp={topPv?.scoreCp}
+            evalMate={topPv?.scoreMate}
+            bestMoveUci={engineRunning ? topPv?.pvUci?.[0] : undefined}
+            topTreeMoveUci={topTreeMoveUci}
+          />
+        );
+      case "engine":
+        return (
+          <EnginePane
+            engines={engines}
+            selectedEngineId={selectedEngineId}
+            onSelectEngine={setSelectedEngineId}
+            running={engineRunning}
+            onToggleRun={handleToggleEngine}
+            multipv={multipv}
+            onChangeMultiPv={setMultipv}
+            lines={engineLines}
+            onPlayMove={handlePlayMove}
+            error={engineError}
+          />
+        );
+      case "notation":
+        return (
+          <NotationPane
+            tree={gameTree}
+            currentNodeId={currentNodeId}
+            onSelectNode={setCurrentNodeId}
+          />
+        );
+      case "explorer":
+        return (
+          <ExplorerPane
+            activeTab={explorerTab}
+            onChangeTab={setExplorerTab}
+            tree={treeData}
+            treeLoading={treeLoading}
+            treeSort={treeSort}
+            onChangeTreeSort={setTreeSort}
+            filterByPosition={filterByPosition}
+            onToggleFilterByPosition={() => {
+              setFilterByPosition((v) => {
+                if (v) {
+                  setTreeFilterId("");
+                  setFilterVersion((n) => n + 1);
+                }
+                return !v;
+              });
+            }}
+            hasActiveBase={activeBaseId !== null}
+            books={catalogBooks}
+            selectedBook={selectedBook}
+            onSelectBook={setSelectedBook}
+            bookMoves={bookMoves}
+            bookLoading={bookLoading}
+            onPlayMove={handlePlayMove}
+          />
+        );
+      case "gamelist":
+        return (
+          <GameListPane
+            baseId={activeBaseId}
+            filterId={effectiveGameListFilterId}
+            filterVersion={filterVersion}
+            selectedGameNum={selectedGameNum}
+            onSelectGame={handleSelectGame}
+            onQuickPlayerSearch={handleQuickPlayer}
+            onOpenHeaderSearch={() => setSearchOpen(true)}
+            collapsed={gameListCollapsed}
+            onToggleCollapse={() => setGameListCollapsed((v) => !v)}
+          />
+        );
+    }
+  };
+
   return (
-    <div className={`app-shell ${gameListCollapsed ? "gamelist-collapsed" : ""}`}>
+    <div className="app-shell">
       <TopBar
         bases={openBases}
         activeBaseId={activeBaseId}
@@ -480,95 +636,19 @@ export function App() {
             t === "auto" ? "dark" : t === "dark" ? "light" : "auto"
           )
         }
+        onApplyPreset={handleApplyPreset}
+        onResetLayout={handleResetLayout}
         filterSummary={filterSummary}
         onResetFilter={filterSummary ? handleResetFilter : undefined}
       />
 
-      <main className="workspace">
-        <BoardPane
-          fen={currentFen}
-          lastMoveUci={currentNode.uci}
-          orientation={orientation}
-          onFlip={() =>
-            setOrientation((o) => (o === "white" ? "black" : "white"))
-          }
-          onUserMove={handlePlayMove}
-          onStart={handleStart}
-          onBack={handleBack}
-          onForward={handleForward}
-          onEnd={handleEnd}
-          onResetBoard={() => {
-            setGameTree(createEmptyTree());
-            setCurrentNodeId("root");
-            setSelectedGameNum(null);
-          }}
-          tags={gameTree.tags}
-          pgn={gameTree.pgn}
-          eco={ecoInfo.eco}
-          ecoName={ecoInfo.name}
-          evalCp={topPv?.scoreCp}
-          evalMate={topPv?.scoreMate}
-          bestMoveUci={engineRunning ? topPv?.pvUci?.[0] : undefined}
-          topTreeMoveUci={topTreeMoveUci}
-        />
-
-        <div className="center-stack">
-          <EnginePane
-            engines={engines}
-            selectedEngineId={selectedEngineId}
-            onSelectEngine={setSelectedEngineId}
-            running={engineRunning}
-            onToggleRun={handleToggleEngine}
-            multipv={multipv}
-            onChangeMultiPv={setMultipv}
-            lines={engineLines}
-            onPlayMove={handlePlayMove}
-            error={engineError}
-          />
-          <NotationPane
-            tree={gameTree}
-            currentNodeId={currentNodeId}
-            onSelectNode={setCurrentNodeId}
-          />
-        </div>
-
-        <ExplorerPane
-          activeTab={explorerTab}
-          onChangeTab={setExplorerTab}
-          tree={treeData}
-          treeLoading={treeLoading}
-          treeSort={treeSort}
-          onChangeTreeSort={setTreeSort}
-          filterByPosition={filterByPosition}
-          onToggleFilterByPosition={() => {
-            setFilterByPosition((v) => {
-              if (v) {
-                setTreeFilterId("");
-                setFilterVersion((n) => n + 1);
-              }
-              return !v;
-            });
-          }}
-          hasActiveBase={activeBaseId !== null}
-          books={catalogBooks}
-          selectedBook={selectedBook}
-          onSelectBook={setSelectedBook}
-          bookMoves={bookMoves}
-          bookLoading={bookLoading}
-          onPlayMove={handlePlayMove}
-        />
-      </main>
-
-      <GameListPane
-        baseId={activeBaseId}
-        filterId={effectiveGameListFilterId}
-        filterVersion={filterVersion}
-        selectedGameNum={selectedGameNum}
-        onSelectGame={handleSelectGame}
-        onQuickPlayerSearch={handleQuickPlayer}
-        onOpenHeaderSearch={() => setSearchOpen(true)}
-        collapsed={gameListCollapsed}
-        onToggleCollapse={() => setGameListCollapsed((v) => !v)}
+      <DockWorkspace
+        layout={layout}
+        renderPane={renderPane}
+        collapsedPanes={collapsedPanes}
+        onResize={handleResizeSplit}
+        onEqualize={handleEqualizeSplit}
+        onMovePane={handleMovePane}
       />
 
       <CatalogDialog

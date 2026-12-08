@@ -1,4 +1,5 @@
 import type { EngineInfoEvent, EngineSpec } from "../api/types";
+import { PaneDragHandle } from "./DockWorkspace";
 
 interface EnginePaneProps {
   engines: EngineSpec[];
@@ -56,7 +57,10 @@ export function EnginePane({
   return (
     <section className="pane engine-pane" aria-label="UCI Engine Analysis">
       <div className="pane-header">
-        <span className="pane-title">Engine</span>
+        <div className="pane-title-group">
+          <PaneDragHandle paneId="engine" />
+          <span className="pane-title">Engine</span>
+        </div>
         <div className="engine-controls">
           <select
             aria-label="Select UCI engine"
