@@ -10,7 +10,7 @@ interface EnginePaneProps {
   multipv: number;
   onChangeMultiPv: (n: number) => void;
   lines: Record<number, EngineInfoEvent>;
-  onPlayMove: (uci: string) => void;
+  onPlayMoves: (ucis: string[]) => void;
   error?: string;
 }
 
@@ -48,7 +48,7 @@ export function EnginePane({
   multipv,
   onChangeMultiPv,
   lines,
-  onPlayMove,
+  onPlayMoves,
   error,
 }: EnginePaneProps) {
   const sorted = Object.values(lines).sort((a, b) => a.multipv - b.multipv);
@@ -147,11 +147,12 @@ export function EnginePane({
                       title={
                         i === 0
                           ? `Play ${mv}`
-                          : "Click first move to play on board"
+                          : `Play line through ${mv} (${i + 1} plies)`
                       }
                       onClick={() => {
-                        if (i === 0 && ev.pvUci[0]) {
-                          onPlayMove(ev.pvUci[0]);
+                        const slice = ev.pvUci.slice(0, i + 1);
+                        if (slice.length > 0) {
+                          onPlayMoves(slice);
                         }
                       }}
                     >

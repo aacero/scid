@@ -9,33 +9,46 @@ endif()
 set(CMAKE_CXX_STANDARD 20 CACHE STRING "")
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+if(NOT UNIX)
+  message(FATAL_ERROR "BUILD_WEB_UI currently requires a UNIX/POSIX environment (uci_manager uses POSIX fork/exec/poll).")
+endif()
+
 if(NOT TARGET polyglot)
   file(GLOB POLYGLOT_SRC ${CMAKE_CURRENT_SOURCE_DIR}/../src/polyglot/*.cpp)
   add_library(polyglot STATIC ${POLYGLOT_SRC})
 endif()
 
-include(FetchContent)
+# Prefer system-installed packages (distro/offline friendly) before FetchContent.
+find_package(httplib QUIET)
+find_package(nlohmann_json QUIET)
 
-FetchContent_Declare(
-  httplib
-  GIT_REPOSITORY https://github.com/yhirose/cpp-httplib.git
-  GIT_TAG        v0.18.3
-  GIT_SHALLOW    TRUE
-)
+if(NOT TARGET httplib::httplib OR NOT TARGET nlohmann_json::nlohmann_json)
+  include(FetchContent)
 
-FetchContent_Declare(
-  nlohmann_json
-  GIT_REPOSITORY https://github.com/nlohmann/json.git
-  GIT_TAG        v3.11.3
-  GIT_SHALLOW    TRUE
-)
+  if(NOT TARGET httplib::httplib)
+    FetchContent_Declare(
+      httplib
+      GIT_REPOSITORY https://github.com/yhirose/cpp-httplib.git
+      GIT_TAG        v0.18.3
+      GIT_SHALLOW    TRUE
+    )
+    set(HTTPLIB_INSTALL OFF CACHE BOOL "" FORCE)
+    set(HTTPLIB_TEST OFF CACHE BOOL "" FORCE)
+    FetchContent_MakeAvailable(httplib)
+  endif()
 
-set(HTTPLIB_INSTALL OFF CACHE BOOL "" FORCE)
-set(HTTPLIB_TEST OFF CACHE BOOL "" FORCE)
-set(JSON_BuildTests OFF CACHE BOOL "" FORCE)
-set(JSON_Install OFF CACHE BOOL "" FORCE)
-
-FetchContent_MakeAvailable(httplib nlohmann_json)
+  if(NOT TARGET nlohmann_json::nlohmann_json)
+    FetchContent_Declare(
+      nlohmann_json
+      GIT_REPOSITORY https://github.com/nlohmann/json.git
+      GIT_TAG        v3.11.3
+      GIT_SHALLOW    TRUE
+    )
+    set(JSON_BuildTests OFF CACHE BOOL "" FORCE)
+    set(JSON_Install OFF CACHE BOOL "" FORCE)
+    FetchContent_MakeAvailable(nlohmann_json)
+  endif()
+endif()
 
 find_package(Threads REQUIRED)
 

@@ -17,6 +17,7 @@ interface BoardPaneProps {
   onForward: () => void;
   onEnd: () => void;
   onResetBoard: () => void;
+  onOpenLoadDialog: () => void;
   tags: Record<string, string>;
   pgn: string;
   eco: string;
@@ -56,6 +57,7 @@ export function BoardPane({
   onForward,
   onEnd,
   onResetBoard,
+  onOpenLoadDialog,
   tags,
   pgn,
   eco,
@@ -72,6 +74,13 @@ export function BoardPane({
 
   const [showArrows, setShowArrows] = useState(true);
   const [copiedMsg, setCopiedMsg] = useState("");
+  const [pendingPromo, setPendingPromo] = useState<{
+    orig: Key;
+    dest: Key;
+    color: "white" | "black";
+  } | null>(null);
+  const fenRef = useRef(fen);
+  fenRef.current = fen;
 
   const posInfo = useMemo(() => legalDestsForFen(fen), [fen]);
 
@@ -104,11 +113,18 @@ export function BoardPane({
         showDests: true,
         events: {
           after: (orig: Key, dest: Key) => {
-            // Auto-promote to queen when pawn reaches back rank
             const piece = api.state.pieces.get(dest);
             const isPromo =
               piece?.role === "pawn" && (dest[1] === "8" || dest[1] === "1");
-            onUserMoveRef.current(`${orig}${dest}${isPromo ? "q" : ""}`);
+            if (isPromo) {
+              setPendingPromo({
+                orig,
+                dest,
+                color: piece.color,
+              });
+              return;
+            }
+            onUserMoveRef.current(`${orig}${dest}`);
           },
         },
       },
@@ -134,6 +150,7 @@ export function BoardPane({
   }, []);
 
   useEffect(() => {
+    setPendingPromo(null);
     const api = cgRef.current;
     if (!api) return;
     api.set({
@@ -151,6 +168,37 @@ export function BoardPane({
       },
     });
   }, [fen, orientation, lastMoveUci, posInfo, shapes]);
+
+  const cancelPromo = () => {
+    setPendingPromo(null);
+    const api = cgRef.current;
+    if (api) {
+      api.set({
+        fen: fenRef.current,
+        turnColor: posInfo.turnColor,
+        movable: { color: posInfo.turnColor, dests: posInfo.dests },
+      });
+    }
+  };
+
+  useEffect(() => {
+    if (!pendingPromo) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        cancelPromo();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [pendingPromo]);
+
+  const choosePromo = (role: "q" | "r" | "b" | "n") => {
+    if (!pendingPromo) return;
+    const { orig, dest } = pendingPromo;
+    setPendingPromo(null);
+    onUserMoveRef.current(`${orig}${dest}${role}`);
+  };
 
   const whiteName = tags.White || "White";
   const blackName = tags.Black || "Black";
@@ -232,6 +280,42 @@ export function BoardPane({
 
           <div className="cg-frame">
             <div ref={boardRef} className="cg-wrap" />
+            {pendingPromo && (
+              <div
+                className="promo-backdrop"
+                role="dialog"
+                aria-label="Choose promotion piece"
+                onClick={cancelPromo}
+              >
+                <div
+                  className="promo-picker"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {(
+                    [
+                      { role: "q", label: "Queen", w: "♕", b: "♛" },
+                      { role: "r", label: "Rook", w: "♖", b: "♜" },
+                      { role: "b", label: "Bishop", w: "♗", b: "♝" },
+                      { role: "n", label: "Knight", w: "♘", b: "♞" },
+                    ] as const
+                  ).map((p) => (
+                    <button
+                      key={p.role}
+                      type="button"
+                      className="promo-btn"
+                      title={`Promote to ${p.label}`}
+                      aria-label={`Promote to ${p.label}`}
+                      onClick={() => choosePromo(p.role)}
+                    >
+                      <span className="promo-glyph" aria-hidden="true">
+                        {pendingPromo.color === "white" ? p.w : p.b}
+                      </span>
+                      <span className="promo-name">{p.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
@@ -305,6 +389,14 @@ export function BoardPane({
                 title="Clear to starting position"
               >
                 New
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={onOpenLoadDialog}
+                title="Paste a FEN position or PGN game"
+              >
+                Load…
               </button>
               <button
                 type="button"

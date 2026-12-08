@@ -1,7 +1,13 @@
 import { Chess } from "chessops/chess";
 import { INITIAL_FEN, makeFen, parseFen } from "chessops/fen";
-import { makeSan } from "chessops/san";
-import { parseUci, makeSquare } from "chessops/util";
+import {
+  parsePgn,
+  startingPosition,
+  type ChildNode,
+  type PgnNodeData,
+} from "chessops/pgn";
+import { makeSan, parseSan } from "chessops/san";
+import { makeSquare, makeUci, parseUci } from "chessops/util";
 import { chessgroundDests } from "chessops/compat";
 import type { Key } from "chessground/types";
 import type { GameDetailResponse, RawMoveNode } from "../api/types";
@@ -165,6 +171,188 @@ export function playUciMove(
       },
     },
     nextNodeId: newId,
+  };
+}
+
+export function playUciMoves(
+  tree: GameTree,
+  currentNodeId: string,
+  ucis: string[]
+): { tree: GameTree; nextNodeId: string } | null {
+  let curTree = tree;
+  let curId = currentNodeId;
+  let played = 0;
+  for (const uci of ucis) {
+    const res = playUciMove(curTree, curId, uci);
+    if (!res) break;
+    curTree = res.tree;
+    curId = res.nextNodeId;
+    played++;
+  }
+  return played > 0 ? { tree: curTree, nextNodeId: curId } : null;
+}
+
+const NAG_GLYPHS: Record<number, string> = {
+  1: "!",
+  2: "?",
+  3: "!!",
+  4: "??",
+  5: "!?",
+  6: "?!",
+  10: "=",
+  13: "∞",
+  14: "⩲",
+  15: "⩱",
+  16: "±",
+  17: "∓",
+  18: "+-",
+  19: "-+",
+};
+
+function formatNags(nags?: number[]): string[] {
+  if (!nags || nags.length === 0) return [];
+  return nags.map((n) => NAG_GLYPHS[n] ?? `$${n}`);
+}
+
+function initialPlyFromFen(fen: string): number {
+  const parts = fen.trim().split(/\s+/);
+  const turn = parts[1] === "b" ? 1 : 0;
+  const fullmove = Math.max(1, parseInt(parts[5] || "1", 10) || 1);
+  return (fullmove - 1) * 2 + turn;
+}
+
+export function createTreeFromFen(
+  fenInput: string
+): { tree: GameTree } | { error: string } {
+  const trimmed = fenInput.trim();
+  if (!trimmed) return { error: "Please enter a FEN string." };
+  const setup = parseFen(trimmed);
+  if (setup.isErr) {
+    return { error: `Invalid FEN: ${setup.error.message}` };
+  }
+  const pos = Chess.fromSetup(setup.value);
+  if (pos.isErr) {
+    return { error: `Illegal chess position: ${pos.error.message}` };
+  }
+  const normalizedFen = makeFen(pos.value.toSetup());
+  const rootId = "root";
+  return {
+    tree: {
+      rootId,
+      nodes: {
+        [rootId]: {
+          id: rootId,
+          parentId: null,
+          ply: initialPlyFromFen(normalizedFen),
+          san: "",
+          uci: "",
+          fen: normalizedFen,
+          nags: [],
+          comment: "",
+          children: [],
+        },
+      },
+      tags: normalizedFen === START_FEN ? {} : { SetUp: "1", FEN: normalizedFen },
+      pgn: "",
+    },
+  };
+}
+
+export function createTreeFromPgn(
+  pgnInput: string
+): { tree: GameTree } | { error: string } {
+  const trimmed = pgnInput.trim();
+  if (!trimmed) return { error: "Please paste a PGN game." };
+
+  const games = parsePgn(trimmed);
+  if (games.length === 0) {
+    return { error: "Could not parse any PGN game from the input." };
+  }
+  const game = games[0];
+  const startRes = startingPosition(game.headers);
+  if (startRes.isErr) {
+    return { error: `Invalid starting position in PGN: ${startRes.error.message}` };
+  }
+
+  const startPos = startRes.value;
+  const startFen = makeFen(startPos.toSetup());
+  const rootId = "root";
+  const nodes: Record<string, TreeMoveNode> = {
+    [rootId]: {
+      id: rootId,
+      parentId: null,
+      ply: initialPlyFromFen(startFen),
+      san: "",
+      uci: "",
+      fen: startFen,
+      nags: [],
+      comment: (game.comments ?? []).join(" ").trim(),
+      children: [],
+    },
+  };
+
+  let seq = 1;
+  let totalMoves = 0;
+
+  function walkChildren(
+    parentId: string,
+    parentPos: Chess,
+    children: ChildNode<PgnNodeData>[]
+  ) {
+    for (const child of children) {
+      const posCopy = parentPos.clone();
+      const move = parseSan(posCopy, child.data.san);
+      if (!move) continue;
+      const san = makeSan(posCopy, move);
+      const uci = makeUci(move);
+      posCopy.play(move);
+      const nextFen = makeFen(posCopy.toSetup());
+
+      const id = `pgn_${seq++}`;
+      const parentNode = nodes[parentId];
+      nodes[id] = {
+        id,
+        parentId,
+        ply: parentNode.ply + 1,
+        san,
+        uci,
+        fen: nextFen,
+        nags: formatNags(child.data.nags),
+        comment: (child.data.comments ?? []).join(" ").trim(),
+        preComment: (child.data.startingComments ?? []).join(" ").trim() || undefined,
+        children: [],
+      };
+      parentNode.children.push(id);
+      totalMoves++;
+
+      if (child.children.length > 0) {
+        walkChildren(id, posCopy, child.children);
+      }
+    }
+  }
+
+  if (game.moves.children.length > 0) {
+    walkChildren(rootId, startPos as Chess, game.moves.children);
+  }
+
+  const tags: Record<string, string> = {};
+  for (const [k, v] of game.headers.entries()) {
+    tags[k] = v;
+  }
+
+  if (totalMoves === 0 && Object.keys(tags).length === 0) {
+    return {
+      error: "No valid moves or PGN headers found. Check the PGN syntax (or use Paste FEN).",
+    };
+  }
+
+  return {
+    tree: {
+      rootId,
+      nodes,
+      tags,
+      pgn: trimmed,
+    },
   };
 }
 

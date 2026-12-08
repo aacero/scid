@@ -566,6 +566,58 @@
   display: block;
 }
 
+/* Pawn promotion picker overlay */
+.promo-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.5);
+  border-radius: var(--radius-sm);
+}
+
+.promo-picker {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding: 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+}
+
+.promo-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  min-inline-size: 62px;
+}
+
+.promo-btn:hover,
+.promo-btn:focus-visible {
+  border-color: var(--accent);
+  background: var(--bg-active);
+}
+
+.promo-glyph {
+  font-size: 28px;
+  line-height: 1.1;
+}
+
+.promo-name {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
 .board-footer {
   display: flex;
   flex-direction: column;
@@ -1073,13 +1125,21 @@ dialog.modal::backdrop {
 }
 
 .field input,
-.field select {
+.field select,
+.load-textarea {
   padding: 6px 8px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--bg-app);
   color: var(--text-primary);
   font-size: 13px;
+}
+
+.load-textarea {
+  inline-size: 100%;
+  resize: vertical;
+  min-block-size: 150px;
+  line-height: 1.45;
 }
 
 .catalog-list {

@@ -15,6 +15,7 @@ import {
   createEmptyTree,
   getEndOfLine,
   playUciMove,
+  playUciMoves,
   switchSiblingVariation,
   type GameTree,
 } from "./chess/tree";
@@ -26,6 +27,7 @@ import { ExplorerPane } from "./components/ExplorerPane";
 import { GameListPane } from "./components/GameListPane";
 import { CatalogDialog } from "./components/CatalogDialog";
 import { HeaderSearchDialog } from "./components/HeaderSearchDialog";
+import { LoadPositionDialog } from "./components/LoadPositionDialog";
 import { DockWorkspace } from "./components/DockWorkspace";
 import {
   LAYOUT_PRESETS,
@@ -85,6 +87,7 @@ export function App() {
   // Modals & layout
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [loadOpen, setLoadOpen] = useState(false);
   const [gameListCollapsed, setGameListCollapsed] = useState(false);
   const [layout, setLayout] = useState<DockNode>(() => loadSavedLayout());
 
@@ -340,6 +343,16 @@ export function App() {
     [gameTree, currentNodeId]
   );
 
+  const handlePlayMoves = useCallback(
+    (ucis: string[]) => {
+      const next = playUciMoves(gameTree, currentNodeId, ucis);
+      if (!next) return;
+      setGameTree(next.tree);
+      setCurrentNodeId(next.nextNodeId);
+    },
+    [gameTree, currentNodeId]
+  );
+
   const handleBack = useCallback(() => {
     const parentId = gameTree.nodes[currentNodeId]?.parentId;
     if (parentId) setCurrentNodeId(parentId);
@@ -375,7 +388,7 @@ export function App() {
       const tag = targetEl?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       if (targetEl?.getAttribute("role") === "separator") return;
-      if (catalogOpen || searchOpen) return;
+      if (catalogOpen || searchOpen || loadOpen) return;
 
       if (e.key === "ArrowRight") {
         e.preventDefault();
@@ -410,6 +423,7 @@ export function App() {
   }, [
     catalogOpen,
     searchOpen,
+    loadOpen,
     gameTree,
     currentNodeId,
     handleBack,
@@ -538,6 +552,7 @@ export function App() {
               setCurrentNodeId("root");
               setSelectedGameNum(null);
             }}
+            onOpenLoadDialog={() => setLoadOpen(true)}
             tags={gameTree.tags}
             pgn={gameTree.pgn}
             eco={ecoInfo.eco}
@@ -559,7 +574,7 @@ export function App() {
             multipv={multipv}
             onChangeMultiPv={setMultipv}
             lines={engineLines}
-            onPlayMove={handlePlayMove}
+            onPlayMoves={handlePlayMoves}
             error={engineError}
           />
         );
@@ -672,6 +687,21 @@ export function App() {
         onClose={() => setSearchOpen(false)}
         onSubmit={handleHeaderSearch}
         onReset={handleResetFilter}
+      />
+
+      <LoadPositionDialog
+        open={loadOpen}
+        currentFen={currentFen}
+        onClose={() => setLoadOpen(false)}
+        onLoadTree={(tree) => {
+          setGameTree(tree);
+          setCurrentNodeId(tree.rootId);
+          setSelectedGameNum(null);
+          setEcoInfo({
+            eco: tree.tags.ECO || "",
+            name: tree.tags.Opening || "",
+          });
+        }}
       />
     </div>
   );
