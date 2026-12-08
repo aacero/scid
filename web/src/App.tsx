@@ -628,7 +628,15 @@ export function App() {
           setSelectedGameNum(null);
         }}
         onCloseBase={handleCloseDb}
-        onOpenCatalog={() => setCatalogOpen(true)}
+        onOpenCatalog={() => {
+          setCatalogOpen(true);
+          Promise.all([api.catalogDatabases(), api.listBases()])
+            .then(([dbsRes, basesRes]) => {
+              setCatalogDbs(dbsRes.databases);
+              setOpenBases(basesRes.bases);
+            })
+            .catch(() => {});
+        }}
         onOpenSearch={() => setSearchOpen(true)}
         theme={theme}
         onCycleTheme={() =>
