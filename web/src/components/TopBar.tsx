@@ -36,6 +36,8 @@ export function TopBar({
   filterSummary,
   onResetFilter,
 }: TopBarProps) {
+  const activeBase = bases.find((b) => b.baseId === activeBaseId) ?? null;
+
   return (
     <header className="topbar">
       <div className="brand">
@@ -43,34 +45,54 @@ export function TopBar({
         <span className="brand-badge">WEB</span>
       </div>
 
-      <nav className="db-tabs" aria-label="Open databases">
-        {bases.map((b) => (
-          <div
-            key={b.baseId}
-            className={`db-tab ${b.baseId === activeBaseId ? "active" : ""}`}
-            role="tab"
-            aria-selected={b.baseId === activeBaseId}
-            onClick={() => onSelectBase(b.baseId)}
+      <div className="db-switcher" aria-label="Open databases">
+        <select
+          className="db-select"
+          aria-label="Active open database"
+          value={activeBaseId ?? ""}
+          disabled={bases.length === 0}
+          onChange={(e) => {
+            const id = Number(e.target.value);
+            if (!Number.isNaN(id)) onSelectBase(id);
+          }}
+          title={
+            bases.length > 0
+              ? `Switch active database (${bases.length} open)`
+              : "No database open"
+          }
+        >
+          {bases.length === 0 ? (
+            <option value="">No database open</option>
+          ) : (
+            bases.map((b) => (
+              <option key={b.baseId} value={b.baseId}>
+                {b.name} ({formatNum(b.numGames)})
+              </option>
+            ))
+          )}
+        </select>
+
+        {activeBase && (
+          <button
+            type="button"
+            className="btn btn-icon"
+            title={`Close ${activeBase.name}`}
+            aria-label={`Close ${activeBase.name}`}
+            onClick={() => onCloseBase(activeBase.baseId)}
           >
-            <span>{b.name}</span>
-            <span className="db-tab-count num">{formatNum(b.numGames)}</span>
-            <button
-              type="button"
-              className="db-tab-close"
-              title={`Close ${b.name}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                onCloseBase(b.baseId);
-              }}
-            >
-              ×
-            </button>
-          </div>
-        ))}
-        <button type="button" className="btn" onClick={onOpenCatalog}>
+            ×
+          </button>
+        )}
+
+        <button
+          type="button"
+          className="btn btn-active"
+          onClick={onOpenCatalog}
+          title="Open a database from catalog"
+        >
           + Open DB
         </button>
-      </nav>
+      </div>
 
       <div className="topbar-actions">
         {filterSummary && (

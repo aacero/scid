@@ -69,44 +69,30 @@
   color: var(--accent);
 }
 
-.db-tabs {
+.db-switcher {
   display: flex;
   align-items: center;
-  gap: 4px;
-  overflow-x: auto;
+  gap: 6px;
   min-inline-size: 0;
-  flex: 1 1 auto;
-  scrollbar-width: none;
+  flex: 0 1 auto;
 }
 
-.db-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+.db-select {
   padding: 4px 10px;
   border-radius: var(--radius-sm);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--text-secondary);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
   font-size: 13px;
-  white-space: nowrap;
-}
-
-.db-tab:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.db-tab.active {
-  background: var(--bg-active);
-  border-color: var(--accent);
-  color: var(--text-primary);
   font-weight: 600;
+  min-inline-size: 140px;
+  max-inline-size: min(320px, 34dvw);
+  text-overflow: ellipsis;
 }
 
-.db-tab-count {
-  font-size: 11px;
-  color: var(--text-muted);
+.db-select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
 }
 
 .db-tab-close {
@@ -331,6 +317,17 @@
   font-size: 13px;
   letter-spacing: -1.5px;
   font-weight: 700;
+}
+
+@media (pointer: coarse) {
+  .dock-gutter {
+    flex: 0 0 14px;
+  }
+
+  .pane-drag-handle {
+    min-inline-size: 32px;
+    min-block-size: 32px;
+  }
 }
 
 /* Drop-zone preview overlay */
