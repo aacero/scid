@@ -37,6 +37,43 @@ struct HeaderSearchQuery {
 	std::string filterOp = "RESET"; // RESET | AND | OR
 };
 
+struct PositionSearchQuery {
+	std::string fen;
+	std::string searchType = "exact"; // exact | pawns | files | material
+	bool inVariations = false;
+	bool ignoreColors = false;
+	std::string filterOp = "RESET"; // RESET | AND | OR
+};
+
+struct MaterialPatternSpec {
+	std::string piece;   // e.g. "wp", "bn", "wk", "?", "p"
+	std::string file;    // "a".."h" or "" / "?"
+	std::string rank;    // "1".."8" or "" / "?"
+	bool exclude = false;
+};
+
+struct MaterialSearchQuery {
+	int wqMin = 0, wqMax = 9;
+	int bqMin = 0, bqMax = 9;
+	int wrMin = 0, wrMax = 10;
+	int brMin = 0, brMax = 10;
+	int wbMin = 0, wbMax = 10;
+	int bbMin = 0, bbMax = 10;
+	int wnMin = 0, wnMax = 10;
+	int bnMin = 0, bnMax = 10;
+	int wpMin = 0, wpMax = 8;
+	int bpMin = 0, bpMax = 8;
+	int minMove = 1;
+	int maxMove = 999;
+	int matchLength = 1;
+	std::string bishops = "any"; // any | same | opposite
+	int diffMin = -40;
+	int diffMax = 40;
+	bool ignoreColors = false;
+	std::vector<MaterialPatternSpec> patterns;
+	std::string filterOp = "RESET"; // RESET | AND | OR
+};
+
 class BaseManager {
 public:
 	explicit BaseManager(const ServerConfig& config);
@@ -69,6 +106,21 @@ public:
 	nlohmann::json searchHeader(int baseId, const std::string& sessionId,
 	                            const HeaderSearchQuery& query,
 	                            std::string& errorOut, int& httpStatus);
+
+	/// Run SCID position / board search (`ExactMatch` / `SearchPos`) on a session-scoped filter.
+	nlohmann::json searchPosition(int baseId, const std::string& sessionId,
+	                              const PositionSearchQuery& query,
+	                              std::string& errorOut, int& httpStatus);
+
+	/// Run SCID material & piece pattern search (`MaterialMatch`) on a session-scoped filter.
+	nlohmann::json searchMaterial(int baseId, const std::string& sessionId,
+	                              const MaterialSearchQuery& query,
+	                              std::string& errorOut, int& httpStatus);
+
+	/// Save (replace if gameNum > 0, or append if gameNum == 0) a PGN game into a writable base.
+	nlohmann::json saveGame(int baseId, uint32_t gameNum,
+	                        const std::string& pgn, std::string& errorOut,
+	                        int& httpStatus);
 
 	/// Reset a session's header filter to include all games.
 	nlohmann::json resetFilter(int baseId, const std::string& sessionId,

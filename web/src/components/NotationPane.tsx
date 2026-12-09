@@ -1,11 +1,30 @@
-import { useEffect, useRef } from "react";
-import type { GameTree, TreeMoveNode } from "../chess/tree";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { OpenBase } from "../api/types";
+import {
+  QUICK_EVAL_NAGS,
+  QUICK_MOVE_NAGS,
+  canPromoteVariation,
+  type GameTree,
+  type TreeMoveNode,
+} from "../chess/tree";
 import { PaneDragHandle } from "./DockWorkspace";
 
 interface NotationPaneProps {
   tree: GameTree;
   currentNodeId: string;
+  isDirty: boolean;
+  openBases: OpenBase[];
+  activeBaseId: number | null;
+  saveStatus: { kind: "ok" | "error"; text: string } | null;
+  saving: boolean;
   onSelectNode: (id: string) => void;
+  onCommentChange: (nodeId: string, comment: string) => void;
+  onToggleNag: (nodeId: string, glyph: string) => void;
+  onPromoteVariation: (nodeId: string) => void;
+  onDeleteFromNode: (nodeId: string) => void;
+  onTruncateAfterNode: (nodeId: string) => void;
+  onOpenHeadersDialog: () => void;
+  onSaveGame: (targetBaseId: number, replaceExisting: boolean) => Promise<void>;
 }
 
 function renderMoveNumber(ply: number, forceBlackDots: boolean): string | null {
@@ -20,17 +39,67 @@ function renderMoveNumber(ply: number, forceBlackDots: boolean): string | null {
 export function NotationPane({
   tree,
   currentNodeId,
+  isDirty,
+  openBases,
+  activeBaseId,
+  saveStatus,
+  saving,
   onSelectNode,
+  onCommentChange,
+  onToggleNag,
+  onPromoteVariation,
+  onDeleteFromNode,
+  onTruncateAfterNode,
+  onOpenHeadersDialog,
+  onSaveGame,
 }: NotationPaneProps) {
   const activeRef = useRef<HTMLButtonElement | null>(null);
+  const [editorOpen, setEditorOpen] = useState(false);
+
+  const writableBases = useMemo(
+    () => openBases.filter((b) => !b.readOnly),
+    [openBases]
+  );
+
+  const [selectedSaveBaseId, setSelectedSaveBaseId] = useState<number | null>(null);
+
+  const effectiveSaveBaseId = useMemo(() => {
+    if (
+      selectedSaveBaseId !== null &&
+      writableBases.some((b) => b.baseId === selectedSaveBaseId)
+    ) {
+      return selectedSaveBaseId;
+    }
+    if (
+      tree.baseId !== undefined &&
+      writableBases.some((b) => b.baseId === tree.baseId)
+    ) {
+      return tree.baseId;
+    }
+    if (
+      activeBaseId !== null &&
+      writableBases.some((b) => b.baseId === activeBaseId)
+    ) {
+      return activeBaseId;
+    }
+    return writableBases[0]?.baseId ?? null;
+  }, [selectedSaveBaseId, writableBases, tree.baseId, activeBaseId]);
 
   useEffect(() => {
     activeRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [currentNodeId]);
 
   const root = tree.nodes[tree.rootId];
+  const currentNode = tree.nodes[currentNodeId] ?? root;
+  const isAtRoot = currentNodeId === tree.rootId;
   const tags = tree.tags;
   const hasGame = Boolean(tags.White || tags.Black || tree.gameNum);
+  const canPromote = canPromoteVariation(tree, currentNodeId);
+  const hasChildren = (currentNode?.children.length ?? 0) > 0;
+  const canReplaceExisting =
+    Boolean(tree.gameNum) &&
+    effectiveSaveBaseId !== null &&
+    tree.baseId === effectiveSaveBaseId;
 
   function renderLine(startId: string, isVariation: boolean): React.ReactNode[] {
     const items: React.ReactNode[] = [];
@@ -98,8 +167,24 @@ export function NotationPane({
           <span className="pane-title">
             Notation {tree.gameNum ? `· Game #${tree.gameNum}` : ""}
           </span>
+          {isDirty && (
+            <span className="badge badge-dirty" title="Unsaved edits">
+              • Unsaved
+            </span>
+          )}
         </div>
-        {tags.Result && <span className="badge num">{tags.Result}</span>}
+        <div className="engine-controls">
+          {tags.Result && <span className="badge num">{tags.Result}</span>}
+          <button
+            type="button"
+            className={`btn ${editorOpen ? "btn-active" : ""}`}
+            style={{ padding: "2px 7px", fontSize: 11.5 }}
+            onClick={() => setEditorOpen((v) => !v)}
+            title="Toggle move annotations, variation editor, and database save controls"
+          >
+            {editorOpen ? "Hide Edit" : "Edit / Save"}
+          </button>
+        </div>
       </div>
 
       {hasGame && (
@@ -133,6 +218,166 @@ export function NotationPane({
           </div>
         )}
       </div>
+
+      {(editorOpen || isDirty) && (
+        <div className="notation-editor">
+          {editorOpen && (
+            <>
+              <div className="editor-row">
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ fontSize: 11.5, padding: "2px 7px" }}
+                  onClick={onOpenHeadersDialog}
+                >
+                  Tags
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ fontSize: 11.5, padding: "2px 7px" }}
+                  disabled={!canPromote}
+                  onClick={() => onPromoteVariation(currentNodeId)}
+                  title="Promote current variation to mainline"
+                >
+                  ↑ Promote
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ fontSize: 11.5, padding: "2px 7px" }}
+                  disabled={!hasChildren}
+                  onClick={() => onTruncateAfterNode(currentNodeId)}
+                  title="Delete all moves after the current position"
+                >
+                  Truncate After
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ fontSize: 11.5, padding: "2px 7px" }}
+                  disabled={isAtRoot}
+                  onClick={() => onDeleteFromNode(currentNodeId)}
+                  title="Delete current move and its continuation"
+                >
+                  Delete Move
+                </button>
+              </div>
+
+              {!isAtRoot && (
+                <div className="nag-strip" aria-label="Move annotations">
+                  {QUICK_MOVE_NAGS.map((g) => (
+                    <button
+                      key={g}
+                      type="button"
+                      className={`nag-chip ${currentNode?.nags.includes(g) ? "active" : ""}`}
+                      onClick={() => onToggleNag(currentNodeId, g)}
+                    >
+                      {g}
+                    </button>
+                  ))}
+                  <span className="nag-sep" aria-hidden="true" />
+                  {QUICK_EVAL_NAGS.map((g) => (
+                    <button
+                      key={g}
+                      type="button"
+                      className={`nag-chip ${currentNode?.nags.includes(g) ? "active" : ""}`}
+                      onClick={() => onToggleNag(currentNodeId, g)}
+                    >
+                      {g}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="editor-comment-row">
+                <input
+                  type="text"
+                  className="editor-comment-input"
+                  aria-label={
+                    isAtRoot
+                      ? "Game intro comment"
+                      : `Comment for ${currentNode?.san ?? "move"}`
+                  }
+                  placeholder={
+                    isAtRoot
+                      ? "Add game intro comment…"
+                      : `Comment on ${currentNode?.san ?? "current move"}…`
+                  }
+                  value={currentNode?.comment ?? ""}
+                  onChange={(e) =>
+                    onCommentChange(currentNodeId, e.target.value)
+                  }
+                />
+              </div>
+            </>
+          )}
+
+          <div className="editor-save-row">
+            {writableBases.length === 0 ? (
+              <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                Open a writable .si5 database to save changes.
+              </span>
+            ) : (
+              <>
+                <select
+                  aria-label="Target database for saving"
+                  className="explorer-db-select"
+                  value={effectiveSaveBaseId ?? ""}
+                  onChange={(e) => setSelectedSaveBaseId(Number(e.target.value))}
+                >
+                  {writableBases.map((b) => (
+                    <option key={b.baseId} value={b.baseId}>
+                      DB: {b.name}
+                    </option>
+                  ))}
+                </select>
+                {canReplaceExisting && (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    style={{ fontSize: 11.5, padding: "2px 9px" }}
+                    disabled={saving}
+                    onClick={() => {
+                      if (effectiveSaveBaseId !== null) {
+                        onSaveGame(effectiveSaveBaseId, true);
+                      }
+                    }}
+                  >
+                    {saving ? "Saving…" : `Save #${tree.gameNum}`}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={`btn ${canReplaceExisting ? "" : "btn-primary"}`}
+                  style={{ fontSize: 11.5, padding: "2px 9px" }}
+                  disabled={saving || effectiveSaveBaseId === null}
+                  onClick={() => {
+                    if (effectiveSaveBaseId !== null) {
+                      onSaveGame(effectiveSaveBaseId, false);
+                    }
+                  }}
+                >
+                  {saving ? "Saving…" : "Save as New"}
+                </button>
+              </>
+            )}
+            {saveStatus && (
+              <span
+                className="save-feedback"
+                style={{
+                  color:
+                    saveStatus.kind === "error"
+                      ? "var(--danger)"
+                      : "var(--good)",
+                }}
+              >
+                {saveStatus.text}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
     </section>
   );
 }

@@ -66,7 +66,7 @@ export function TopBar({
           ) : (
             bases.map((b) => (
               <option key={b.baseId} value={b.baseId}>
-                {b.name} ({formatNum(b.numGames)})
+                {b.name} ({formatNum(b.numGames)}){b.readOnly ? " [RO]" : ""}
               </option>
             ))
           )}
@@ -116,8 +116,9 @@ export function TopBar({
           className="btn"
           onClick={onOpenSearch}
           disabled={activeBaseId === null}
+          title="Header, Position & Material Search"
         >
-          Header Search
+          Search
         </button>
         <button
           type="button"

@@ -102,6 +102,27 @@ export interface TreeMoveRow {
   eco: string;
 }
 
+export interface TreeSummary {
+  whiteWins: number;
+  draws: number;
+  blackWins: number;
+  scoreWhite: number;
+  avgElo: number;
+}
+
+export interface TreeTopGame {
+  gameNum: number;
+  white: string;
+  black: string;
+  whiteElo: number;
+  blackElo: number;
+  result: string;
+  date: string;
+  eco: string;
+  event: string;
+  ply: number;
+}
+
 export interface TreeResponse {
   baseId?: number;
   cancelled: boolean;
@@ -109,10 +130,12 @@ export interface TreeResponse {
   cached?: boolean;
   elapsedMs?: number;
   totalGames?: number;
+  summary?: TreeSummary;
   eco?: string;
   ecoName?: string;
   treeFilterId?: string;
   moves?: TreeMoveRow[];
+  topGames?: TreeTopGame[];
 }
 
 export interface BookMoveRow {
@@ -182,4 +205,59 @@ export interface HeaderSearchResponse {
   matched: number;
   total: number;
   elapsedMs: number;
+}
+
+export interface PositionSearchParams {
+  fen: string;
+  searchType: "exact" | "pawns" | "files" | "material";
+  inVariations?: boolean;
+  ignoreColors?: boolean;
+  filterOp?: "RESET" | "AND" | "OR";
+}
+
+export interface MaterialPattern {
+  piece: string;
+  file?: string;
+  rank?: string;
+  exclude?: boolean;
+}
+
+export interface MaterialSearchParams {
+  wqMin?: number;
+  wqMax?: number;
+  bqMin?: number;
+  bqMax?: number;
+  wrMin?: number;
+  wrMax?: number;
+  brMin?: number;
+  brMax?: number;
+  wbMin?: number;
+  wbMax?: number;
+  bbMin?: number;
+  bbMax?: number;
+  wnMin?: number;
+  wnMax?: number;
+  bnMin?: number;
+  bnMax?: number;
+  wpMin?: number;
+  wpMax?: number;
+  bpMin?: number;
+  bpMax?: number;
+  minMove?: number;
+  maxMove?: number;
+  matchLength?: number;
+  bishops?: "any" | "same" | "opposite";
+  diffMin?: number;
+  diffMax?: number;
+  ignoreColors?: boolean;
+  patterns?: MaterialPattern[];
+  filterOp?: "RESET" | "AND" | "OR";
+}
+
+export interface SaveGameResponse {
+  baseId: number;
+  gameNum: number;
+  numGames: number;
+  replaced: boolean;
+  game: GameDetailResponse;
 }

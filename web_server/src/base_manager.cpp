@@ -2,11 +2,14 @@
 
 #include "game.h"
 #include "game_json.hpp"
+#include "matsig.h"
 #include "pbook.h"
+#include "pgnparse.h"
 #include "position.h"
 #include "scidbase.h"
 #include "searchpos.h"
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -171,8 +174,19 @@ nlohmann::json BaseManager::openBase(const std::string& relId,
 	mb->base = std::make_unique<scidBaseT>();
 
 	auto t0 = std::chrono::steady_clock::now();
-	errorT err = mb->base->open(entry->codec, FMODE_ReadOnly,
-	                            entry->fullPath.c_str());
+	errorT err = ERROR;
+	if (!config_.readOnly && (entry->codec == "SCID5" || entry->codec == "SCID4")) {
+		err = mb->base->open(entry->codec, FMODE_Both, entry->fullPath.c_str());
+		if (err != OK && err != ERROR_NameDataLoss) {
+			// Fall back transparently to read-only (e.g. 0444 reference DBs)
+			mb->base = std::make_unique<scidBaseT>();
+			err = mb->base->open(entry->codec, FMODE_ReadOnly,
+			                     entry->fullPath.c_str());
+		}
+	} else {
+		err = mb->base->open(entry->codec, FMODE_ReadOnly,
+		                     entry->fullPath.c_str());
+	}
 	if (err != OK && err != ERROR_NameDataLoss) {
 		httpStatus = 500;
 		errorOut = "Failed to open database (SCID error " + std::to_string(err) + ")";
@@ -476,6 +490,548 @@ nlohmann::json BaseManager::searchHeader(int baseId,
 	};
 }
 
+namespace {
+
+filterOpT parseFilterOp(const std::string& op) {
+	std::string up = op;
+	std::transform(up.begin(), up.end(), up.begin(), ::toupper);
+	if (up == "AND") return FILTEROP_AND;
+	if (up == "OR") return FILTEROP_OR;
+	return FILTEROP_RESET;
+}
+
+bool parsePatternSpec(const MaterialPatternSpec& spec, patternT& out) {
+	out.pieceMatch = EMPTY;
+	out.rankMatch = NO_RANK;
+	out.fyleMatch = NO_FYLE;
+	out.flag = spec.exclude ? 0 : 1;
+
+	std::string p = spec.piece;
+	std::transform(p.begin(), p.end(), p.begin(), ::tolower);
+	if (p == "wk") out.pieceMatch = WK;
+	else if (p == "wq") out.pieceMatch = WQ;
+	else if (p == "wr") out.pieceMatch = WR;
+	else if (p == "wb") out.pieceMatch = WB;
+	else if (p == "wn") out.pieceMatch = WN;
+	else if (p == "wp") out.pieceMatch = WP;
+	else if (p == "bk") out.pieceMatch = BK;
+	else if (p == "bq") out.pieceMatch = BQ;
+	else if (p == "br") out.pieceMatch = BR;
+	else if (p == "bb") out.pieceMatch = BB;
+	else if (p == "bn") out.pieceMatch = BN;
+	else if (p == "bp") out.pieceMatch = BP;
+	else return false;
+
+	if (!spec.file.empty() && spec.file != "?" && spec.file != "*") {
+		char f = static_cast<char>(std::tolower(static_cast<unsigned char>(spec.file[0])));
+		if (f < 'a' || f > 'h') return false;
+		out.fyleMatch = static_cast<fyleT>(f - 'a');
+	}
+	if (!spec.rank.empty() && spec.rank != "?" && spec.rank != "*") {
+		char r = spec.rank[0];
+		if (r < '1' || r > '8') return false;
+		out.rankMatch = static_cast<rankT>(r - '1');
+	}
+	return true;
+}
+
+patternT flippedPattern(patternT p) {
+	if (p.rankMatch != NO_RANK) {
+		p.rankMatch = static_cast<rankT>(RANK_8 - p.rankMatch);
+	}
+	p.pieceMatch = PIECE_FLIP[p.pieceMatch];
+	return p;
+}
+
+} // namespace
+
+nlohmann::json BaseManager::searchPosition(int baseId,
+                                           const std::string& sessionId,
+                                           const PositionSearchQuery& q,
+                                           std::string& errorOut,
+                                           int& httpStatus) {
+	auto mb = getBase(baseId);
+	if (!mb) {
+		httpStatus = 404;
+		errorOut = "Base not found";
+		return nullptr;
+	}
+
+	Position pos;
+	if (pos.ReadFromFEN(q.fen.c_str()) != OK) {
+		httpStatus = 400;
+		errorOut = "Invalid FEN";
+		return nullptr;
+	}
+
+	bool useHpSigSpeedup = false;
+	gameExactMatchT searchType = GAME_EXACT_MATCH_Exact;
+	std::string st = q.searchType;
+	std::transform(st.begin(), st.end(), st.begin(), ::tolower);
+	if (st.empty() || st == "exact") {
+		searchType = GAME_EXACT_MATCH_Exact;
+		useHpSigSpeedup = true;
+	} else if (st == "pawns") {
+		searchType = GAME_EXACT_MATCH_Pawns;
+		useHpSigSpeedup = true;
+	} else if (st == "files" || st == "fyles") {
+		searchType = GAME_EXACT_MATCH_Fyles;
+	} else if (st == "material") {
+		searchType = GAME_EXACT_MATCH_Material;
+	} else {
+		httpStatus = 400;
+		errorOut = "Invalid searchType: " + q.searchType;
+		return nullptr;
+	}
+
+	filterOpT filterOp = parseFilterOp(q.filterOp);
+	std::string sess = sanitizeSession(sessionId);
+	std::lock_guard<std::mutex> lock(mb->mu);
+	auto& fid = mb->sessionHeaderFilters[sess];
+	if (fid.empty()) {
+		fid = mb->base->newFilter();
+	}
+	HFilter filter = mb->base->getFilter(fid);
+
+	auto t0 = std::chrono::steady_clock::now();
+
+	// Fast multi-threaded path for exact mainline RESET searches
+	if (searchType == GAME_EXACT_MATCH_Exact && !q.inVariations &&
+	    !q.ignoreColors && filterOp == FILTEROP_RESET) {
+		SearchPos sp(pos);
+		sp.setFilter(*mb->base, filter, Progress());
+	} else {
+		Position posFlip;
+		matSigT msig = matsig_Make(pos.GetMaterial());
+		matSigT msigFlip = 0;
+		uint hpSig = pos.GetHPSig();
+		uint hpSigFlip = 0;
+
+		if (q.ignoreColors) {
+			posFlip.Clear();
+			for (auto sq = A1; sq <= H8; ++sq) {
+				const auto piece = pos.GetPiece(sq);
+				if (piece != EMPTY) {
+					const auto sqFlip = square_Relative(BLACK, sq);
+					posFlip.AddPiece(PIECE_FLIP[piece], sqFlip);
+				}
+			}
+			posFlip.SetToMove(color_Flip(pos.GetToMove()));
+			posFlip.SetEPTarget(pos.GetEPTarget());
+			hpSigFlip = posFlip.GetHPSig();
+			msigFlip = matsig_Make(posFlip.GetMaterial());
+		}
+
+		if (filterOp == FILTEROP_RESET) {
+			filter->includeAll();
+			filterOp = FILTEROP_AND;
+		}
+
+		Game tmpGame;
+		const gamenumT n = mb->base->numGames();
+		for (gamenumT gnum = 0; gnum < n; ++gnum) {
+			if (filterOp == FILTEROP_AND) {
+				if (filter.get(gnum) == 0) continue;
+			} else {
+				if (filter.get(gnum) != 0) continue;
+				filter.set(gnum, 1);
+			}
+
+			const IndexEntry* ie = mb->base->getIndexEntry(gnum);
+			if (ie->GetLength() == 0) {
+				filter.set(gnum, 0);
+				continue;
+			}
+
+			bool useVars = q.inVariations && ie->GetVariationsFlag();
+			bool possibleMatch = true;
+			bool possibleFlip = q.ignoreColors;
+
+			if (!useVars) {
+				if (!ie->GetStartFlag() && useHpSigSpeedup && hpSig != 0xFFFF) {
+					const byte* hpData = ie->GetHomePawnData();
+					if (!hpSig_PossibleMatch(hpSig, hpData)) possibleMatch = false;
+					if (possibleFlip && !hpSig_PossibleMatch(hpSigFlip, hpData)) {
+						possibleFlip = false;
+					}
+				}
+				if (possibleMatch &&
+				    !matsig_isReachable(msig, ie->GetFinalMatSig(),
+				                        ie->GetPromotionsFlag(),
+				                        ie->GetUnderPromoFlag())) {
+					possibleMatch = false;
+				}
+				if (possibleFlip &&
+				    !matsig_isReachable(msigFlip, ie->GetFinalMatSig(),
+				                        ie->GetPromotionsFlag(),
+				                        ie->GetUnderPromoFlag())) {
+					possibleFlip = false;
+				}
+			}
+
+			if (!possibleMatch && !possibleFlip) {
+				filter.set(gnum, 0);
+				continue;
+			}
+
+			auto bbuf = mb->base->getGame(*ie);
+			if (!bbuf) {
+				filter.set(gnum, 0);
+				continue;
+			}
+
+			uint ply = 0;
+			if (useVars) {
+				tmpGame.DecodeMovesOnly(bbuf);
+				if (ply == 0 && possibleMatch &&
+				    tmpGame.ExactMatch(&pos, nullptr, searchType)) {
+					ply = tmpGame.GetCurrentPly() + 1;
+				}
+				if (ply == 0 && possibleFlip &&
+				    tmpGame.ExactMatch(&posFlip, nullptr, searchType)) {
+					ply = tmpGame.GetCurrentPly() + 1;
+				}
+				if (ply == 0 && possibleMatch) {
+					tmpGame.MoveToStart();
+					if (tmpGame.VarExactMatch(&pos, searchType)) {
+						ply = tmpGame.GetCurrentPly() + 1;
+					}
+				}
+				if (ply == 0 && possibleFlip) {
+					tmpGame.MoveToStart();
+					if (tmpGame.VarExactMatch(&posFlip, searchType)) {
+						ply = tmpGame.GetCurrentPly() + 1;
+					}
+				}
+			} else {
+				if (possibleMatch) {
+					auto clone = bbuf;
+					if (tmpGame.ExactMatch(&pos, &clone, searchType)) {
+						ply = tmpGame.GetCurrentPly() + 1;
+					}
+				}
+				if (ply == 0 && possibleFlip) {
+					auto clone = bbuf;
+					if (tmpGame.ExactMatch(&posFlip, &clone, searchType)) {
+						ply = tmpGame.GetCurrentPly() + 1;
+					}
+				}
+			}
+
+			if (ply > 0) {
+				filter.set(gnum, static_cast<byte>(ply > 255 ? 255 : ply));
+			} else {
+				filter.set(gnum, 0);
+			}
+		}
+	}
+
+	auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+	                     std::chrono::steady_clock::now() - t0)
+	                     .count();
+	httpStatus = 200;
+	return nlohmann::json{
+	    {"baseId", baseId},
+	    {"filterId", fid},
+	    {"matched", filter->size()},
+	    {"total", mb->base->numGames()},
+	    {"elapsedMs", elapsedMs},
+	};
+}
+
+nlohmann::json BaseManager::searchMaterial(int baseId,
+                                           const std::string& sessionId,
+                                           const MaterialSearchQuery& q,
+                                           std::string& errorOut,
+                                           int& httpStatus) {
+	auto mb = getBase(baseId);
+	if (!mb) {
+		httpStatus = 404;
+		errorOut = "Base not found";
+		return nullptr;
+	}
+
+	auto clampByte = [](int v, int lo, int hi) -> byte {
+		return static_cast<byte>(std::clamp(v, lo, hi));
+	};
+
+	byte minC[MAX_PIECE_TYPES] = {0};
+	byte maxC[MAX_PIECE_TYPES] = {0};
+	byte minFlip[MAX_PIECE_TYPES] = {0};
+	byte maxFlip[MAX_PIECE_TYPES] = {0};
+
+	minC[WQ] = clampByte(q.wqMin, 0, 9);
+	maxC[WQ] = std::max(minC[WQ], clampByte(q.wqMax, 0, 9));
+	minC[BQ] = clampByte(q.bqMin, 0, 9);
+	maxC[BQ] = std::max(minC[BQ], clampByte(q.bqMax, 0, 9));
+	minC[WR] = clampByte(q.wrMin, 0, 10);
+	maxC[WR] = std::max(minC[WR], clampByte(q.wrMax, 0, 10));
+	minC[BR] = clampByte(q.brMin, 0, 10);
+	maxC[BR] = std::max(minC[BR], clampByte(q.brMax, 0, 10));
+	minC[WB] = clampByte(q.wbMin, 0, 10);
+	maxC[WB] = std::max(minC[WB], clampByte(q.wbMax, 0, 10));
+	minC[BB] = clampByte(q.bbMin, 0, 10);
+	maxC[BB] = std::max(minC[BB], clampByte(q.bbMax, 0, 10));
+	minC[WN] = clampByte(q.wnMin, 0, 10);
+	maxC[WN] = std::max(minC[WN], clampByte(q.wnMax, 0, 10));
+	minC[BN] = clampByte(q.bnMin, 0, 10);
+	maxC[BN] = std::max(minC[BN], clampByte(q.bnMax, 0, 10));
+	minC[WP] = clampByte(q.wpMin, 0, 8);
+	maxC[WP] = std::max(minC[WP], clampByte(q.wpMax, 0, 8));
+	minC[BP] = clampByte(q.bpMin, 0, 8);
+	maxC[BP] = std::max(minC[BP], clampByte(q.bpMax, 0, 8));
+
+	minC[WM] = static_cast<byte>(std::min<int>(20, minC[WB] + minC[WN]));
+	maxC[WM] = static_cast<byte>(std::min<int>(20, maxC[WB] + maxC[WN]));
+	minC[BM] = static_cast<byte>(std::min<int>(20, minC[BB] + minC[BN]));
+	maxC[BM] = static_cast<byte>(std::min<int>(20, maxC[BB] + maxC[BN]));
+
+	if (q.ignoreColors) {
+		minFlip[WQ] = minC[BQ]; maxFlip[WQ] = maxC[BQ];
+		minFlip[WR] = minC[BR]; maxFlip[WR] = maxC[BR];
+		minFlip[WB] = minC[BB]; maxFlip[WB] = maxC[BB];
+		minFlip[WN] = minC[BN]; maxFlip[WN] = maxC[BN];
+		minFlip[WP] = minC[BP]; maxFlip[WP] = maxC[BP];
+		minFlip[WM] = minC[BM]; maxFlip[WM] = maxC[BM];
+		minFlip[BQ] = minC[WQ]; maxFlip[BQ] = maxC[WQ];
+		minFlip[BR] = minC[WR]; maxFlip[BR] = maxC[WR];
+		minFlip[BB] = minC[WB]; maxFlip[BB] = maxC[WB];
+		minFlip[BN] = minC[WN]; maxFlip[BN] = maxC[WN];
+		minFlip[BP] = minC[WP]; maxFlip[BP] = maxC[WP];
+		minFlip[BM] = minC[WM]; maxFlip[BM] = maxC[WM];
+	}
+
+	bool oppBishops = true;
+	bool sameBishops = true;
+	std::string bish = q.bishops;
+	std::transform(bish.begin(), bish.end(), bish.begin(), ::tolower);
+	if (bish == "same") {
+		oppBishops = false;
+		sameBishops = true;
+	} else if (bish == "opposite") {
+		oppBishops = true;
+		sameBishops = false;
+	}
+
+	int minDiff = std::min(q.diffMin, q.diffMax);
+	int maxDiff = std::max(q.diffMin, q.diffMax);
+	int minMove = std::max(0, q.minMove);
+	int maxMove = std::max(minMove, q.maxMove);
+	int minPly = minMove > 0 ? (minMove * 2 - 1) : 0;
+	int maxPly = maxMove * 2;
+	int matchLength = std::max(1, q.matchLength);
+
+	uint hpExcludeMask = HPSIG_Empty;
+	uint hpExMaskFlip = HPSIG_Empty;
+	std::vector<patternT> patt;
+	std::vector<patternT> flipPatt;
+	for (const auto& spec : q.patterns) {
+		patternT p{};
+		if (!parsePatternSpec(spec, p)) {
+			httpStatus = 400;
+			errorOut = "Invalid material pattern: " + spec.piece;
+			return nullptr;
+		}
+		if (!p.flag && piece_Type(p.pieceMatch) == PAWN &&
+		    p.rankMatch == NO_RANK && p.fyleMatch != NO_FYLE) {
+			colorT col = piece_Color(p.pieceMatch);
+			colorT flipCol = (col == WHITE ? BLACK : WHITE);
+			hpExcludeMask = hpSig_AddPawn(hpExcludeMask, col, p.fyleMatch);
+			hpExMaskFlip = hpSig_AddPawn(hpExMaskFlip, flipCol, p.fyleMatch);
+		}
+		patt.push_back(p);
+		flipPatt.push_back(flippedPattern(p));
+	}
+
+	bool checkMsig = !(maxC[WQ] > 3 || maxC[BQ] > 3 || maxC[WR] > 3 ||
+	                   maxC[BR] > 3 || maxC[WB] > 3 || maxC[BB] > 3 ||
+	                   maxC[WN] > 3 || maxC[BN] > 3);
+	matSigT msig = checkMsig ? matsig_Make(maxC) : 0;
+	matSigT msigFlip = checkMsig ? MATSIG_FlipColor(msig) : 0;
+
+	filterOpT filterOp = parseFilterOp(q.filterOp);
+	std::string sess = sanitizeSession(sessionId);
+	std::lock_guard<std::mutex> lock(mb->mu);
+	auto& fid = mb->sessionHeaderFilters[sess];
+	if (fid.empty()) {
+		fid = mb->base->newFilter();
+	}
+	HFilter filter = mb->base->getFilter(fid);
+
+	auto t0 = std::chrono::steady_clock::now();
+	if (filterOp == FILTEROP_RESET) {
+		filter->includeAll();
+		filterOp = FILTEROP_AND;
+	}
+
+	Game tmpGame;
+	const gamenumT n = mb->base->numGames();
+	for (gamenumT gnum = 0; gnum < n; ++gnum) {
+		if (filterOp == FILTEROP_AND) {
+			if (filter.get(gnum) == 0) continue;
+		} else {
+			if (filter.get(gnum) != 0) continue;
+			filter.set(gnum, 1);
+		}
+
+		const IndexEntry* ie = mb->base->getIndexEntry(gnum);
+		if (ie->GetLength() == 0) {
+			filter.set(gnum, 0);
+			continue;
+		}
+		if (static_cast<int>(ie->GetNumHalfMoves()) < minMove &&
+		    !ie->GetStartFlag()) {
+			filter.set(gnum, 0);
+			continue;
+		}
+
+		bool possibleMatch = true;
+		bool possibleFlip = q.ignoreColors;
+
+		if (checkMsig &&
+		    !matsig_isReachable(msig, ie->GetFinalMatSig(),
+		                        ie->GetPromotionsFlag(),
+		                        ie->GetUnderPromoFlag())) {
+			possibleMatch = false;
+		}
+		if (possibleFlip && checkMsig &&
+		    !matsig_isReachable(msigFlip, ie->GetFinalMatSig(),
+		                        ie->GetPromotionsFlag(),
+		                        ie->GetUnderPromoFlag())) {
+			possibleFlip = false;
+		}
+		if (possibleMatch && hpExcludeMask != HPSIG_Empty) {
+			if ((hpSig_Final(ie->GetHomePawnData()) & hpExcludeMask) != 0) {
+				possibleMatch = false;
+			}
+		}
+		if (possibleFlip && hpExMaskFlip != HPSIG_Empty) {
+			if ((hpSig_Final(ie->GetHomePawnData()) & hpExMaskFlip) != 0) {
+				possibleFlip = false;
+			}
+		}
+		if (!possibleMatch && !possibleFlip) {
+			filter.set(gnum, 0);
+			continue;
+		}
+
+		auto bbuf = mb->base->getGame(*ie);
+		if (!bbuf) {
+			filter.set(gnum, 0);
+			continue;
+		}
+
+		bool hasPromo = ie->GetPromotionsFlag() || ie->GetUnderPromoFlag();
+		bool matched = false;
+		if (possibleMatch) {
+			auto clone = bbuf;
+			matched = tmpGame.MaterialMatch(
+			    hasPromo, clone, minC, maxC, patt.data(), patt.size(), minPly,
+			    maxPly, matchLength, oppBishops, sameBishops, minDiff, maxDiff);
+		}
+		if (!matched && possibleFlip) {
+			matched = tmpGame.MaterialMatch(
+			    hasPromo, bbuf, minFlip, maxFlip, flipPatt.data(),
+			    flipPatt.size(), minPly, maxPly, matchLength, oppBishops,
+			    sameBishops, minDiff, maxDiff);
+		}
+
+		if (matched) {
+			uint plyOfMatch = tmpGame.GetCurrentPly() + 1 -
+			                  static_cast<uint>(matchLength);
+			byte b = static_cast<byte>(plyOfMatch + 1 > 255 ? 255 : plyOfMatch + 1);
+			if (b == 0) b = 1;
+			filter.set(gnum, b);
+		} else {
+			filter.set(gnum, 0);
+		}
+	}
+
+	auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+	                     std::chrono::steady_clock::now() - t0)
+	                     .count();
+	httpStatus = 200;
+	return nlohmann::json{
+	    {"baseId", baseId},
+	    {"filterId", fid},
+	    {"matched", filter->size()},
+	    {"total", mb->base->numGames()},
+	    {"elapsedMs", elapsedMs},
+	};
+}
+
+nlohmann::json BaseManager::saveGame(int baseId, uint32_t gameNum,
+                                     const std::string& pgn,
+                                     std::string& errorOut, int& httpStatus) {
+	auto mb = getBase(baseId);
+	if (!mb) {
+		httpStatus = 404;
+		errorOut = "Base not found";
+		return nullptr;
+	}
+	if (pgn.empty()) {
+		httpStatus = 400;
+		errorOut = "Empty PGN payload";
+		return nullptr;
+	}
+
+	std::lock_guard<std::mutex> lock(mb->mu);
+	if (mb->base->isReadOnly()) {
+		httpStatus = 403;
+		errorOut = "Database is read-only";
+		return nullptr;
+	}
+
+	gamenumT replacedId = INVALID_GAMEID;
+	if (gameNum > 0) {
+		if (gameNum > mb->base->numGames()) {
+			httpStatus = 404;
+			errorOut = "Game number out of range";
+			return nullptr;
+		}
+		replacedId = gameNum - 1;
+	}
+
+	Game game;
+	game.Clear();
+	PgnParseLog parseLog;
+	if (!pgnParseGame(pgn.data(), pgn.size(), game, parseLog)) {
+		httpStatus = 400;
+		errorOut = "Invalid PGN: " + parseLog.log;
+		return nullptr;
+	}
+
+	errorT err = mb->base->saveGame(&game, replacedId);
+	if (err != OK) {
+		httpStatus = 500;
+		errorOut = "Failed to save game (SCID error " + std::to_string(err) + ")";
+		return nullptr;
+	}
+
+	uint32_t savedNum = (replacedId == INVALID_GAMEID)
+	                        ? static_cast<uint32_t>(mb->base->numGames())
+	                        : gameNum;
+
+	// Re-decode from disk/index so returned JSON reflects canonical SCID state
+	Game canonicalGame;
+	const IndexEntry* ie = mb->base->getIndexEntry(savedNum - 1);
+	Game& gameToSerialize =
+	    (mb->base->getGame(*ie, canonicalGame) == OK) ? canonicalGame : game;
+
+	auto gameJson = serializeGame(gameToSerialize, ecoBook_.get());
+	gameJson["baseId"] = baseId;
+	gameJson["gameNum"] = savedNum;
+
+	httpStatus = 200;
+	return nlohmann::json{
+	    {"baseId", baseId},
+	    {"gameNum", savedNum},
+	    {"numGames", mb->base->numGames()},
+	    {"replaced", replacedId != INVALID_GAMEID},
+	    {"game", std::move(gameJson)},
+	};
+}
+
 nlohmann::json BaseManager::resetFilter(int baseId,
                                         const std::string& sessionId,
                                         std::string& errorOut,
@@ -600,9 +1156,90 @@ nlohmann::json BaseManager::queryTree(int baseId, const std::string& fen,
 	}
 
 	uint64_t totalGames = 0;
+	uint64_t sumWhiteWins = 0;
+	uint64_t sumDraws = 0;
+	uint64_t sumBlackWins = 0;
+	double eloWeightSum = 0.0;
+	uint64_t eloWeightCnt = 0;
 	for (const auto& node : tree) {
 		totalGames += node.freq[0];
+		sumWhiteWins += node.freq[RESULT_White];
+		sumDraws += node.freq[RESULT_Draw];
+		sumBlackWins += node.freq[RESULT_Black];
+		if (node.avgElo() > 0) {
+			eloWeightSum += node.avgElo() * static_cast<double>(node.freq[0]);
+			eloWeightCnt += node.freq[0];
+		}
 	}
+
+	// Collect top 12 highest-rated games reaching this position (index-only, zero decodes)
+	struct TopCandidate {
+		gamenumT gnum;
+		int scoreElo;
+		dateT date;
+		int ply;
+	};
+	constexpr size_t kMaxTopGames = 12;
+	std::vector<TopCandidate> topCands;
+	topCands.reserve(kMaxTopGames + 1);
+	auto betterCand = [](const TopCandidate& a, const TopCandidate& b) {
+		if (a.scoreElo != b.scoreElo) return a.scoreElo > b.scoreElo;
+		if (a.date != b.date) return a.date > b.date;
+		return a.gnum > b.gnum;
+	};
+	for (gamenumT g : effectiveFilter) {
+		const IndexEntry* ie = mb->base->getIndexEntry(g);
+		int we = ie->GetWhiteElo();
+		int be = ie->GetBlackElo();
+		int scoreElo = (we > 0 && be > 0) ? (we + be) : std::max(we, be);
+		dateT dt = ie->GetDate();
+		byte rawPly = effectiveFilter.get(g);
+		int ply = rawPly > 0 ? static_cast<int>(rawPly) - 1 : 0;
+		TopCandidate cand{g, scoreElo, dt, ply};
+		if (topCands.size() < kMaxTopGames) {
+			topCands.push_back(cand);
+			if (topCands.size() == kMaxTopGames) {
+				std::sort(topCands.begin(), topCands.end(), betterCand);
+			}
+		} else if (betterCand(cand, topCands.back())) {
+			auto posIt = std::upper_bound(topCands.begin(), topCands.end(), cand, betterCand);
+			topCands.insert(posIt, cand);
+			topCands.pop_back();
+		}
+	}
+	if (topCands.size() < kMaxTopGames) {
+		std::sort(topCands.begin(), topCands.end(), betterCand);
+	}
+
+	const NameBase* nb = mb->base->getNameBase();
+	nlohmann::json topGamesJson = nlohmann::json::array();
+	char dateBuf[32] = {};
+	char ecoBuf[16] = {};
+	for (const auto& c : topCands) {
+		const IndexEntry* ie = mb->base->getIndexEntry(c.gnum);
+		date_DecodeToString(ie->GetDate(), dateBuf);
+		eco_ToExtendedString(ie->GetEcoCode(), ecoBuf);
+		topGamesJson.push_back({
+		    {"gameNum", c.gnum + 1},
+		    {"white", nb->GetName(NAME_PLAYER, ie->GetWhite())},
+		    {"black", nb->GetName(NAME_PLAYER, ie->GetBlack())},
+		    {"whiteElo", ie->GetWhiteElo()},
+		    {"blackElo", ie->GetBlackElo()},
+		    {"result", RESULT_LONGSTR[ie->GetResult()]},
+		    {"date", std::string(dateBuf)},
+		    {"eco", std::string(ecoBuf)},
+		    {"event", nb->GetName(NAME_EVENT, ie->GetEvent())},
+		    {"ply", c.ply},
+		});
+	}
+
+	uint64_t decidedTotal = sumWhiteWins + sumDraws + sumBlackWins;
+	double summaryScoreWhite =
+	    decidedTotal > 0
+	        ? std::round((100.0 * (sumWhiteWins + 0.5 * sumDraws) / decidedTotal) * 10.0) / 10.0
+	        : 0.0;
+	int summaryAvgElo =
+	    eloWeightCnt > 0 ? static_cast<int>(std::lround(eloWeightSum / eloWeightCnt)) : 0;
 
 	nlohmann::json movesJson = nlohmann::json::array();
 	for (const auto& node : tree) {
@@ -661,10 +1298,19 @@ nlohmann::json BaseManager::queryTree(int baseId, const std::string& fen,
 	    {"cached", cached},
 	    {"elapsedMs", elapsedMs},
 	    {"totalGames", totalGames},
+	    {"summary",
+	     {
+	         {"whiteWins", sumWhiteWins},
+	         {"draws", sumDraws},
+	         {"blackWins", sumBlackWins},
+	         {"scoreWhite", summaryScoreWhite},
+	         {"avgElo", summaryAvgElo},
+	     }},
 	    {"eco", posEco},
 	    {"ecoName", posEcoName},
 	    {"treeFilterId", returnedFilterId},
 	    {"moves", std::move(movesJson)},
+	    {"topGames", std::move(topGamesJson)},
 	};
 }
 

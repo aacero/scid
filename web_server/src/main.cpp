@@ -40,6 +40,7 @@ void printUsage(const char* prog) {
 	          << "  --static-dir <dir>      Path to built web/dist frontend directory\n"
 	          << "  --autoload <id1,id2>    Comma-separated database IDs to open at startup\n"
 	          << "  --tree-cache <n>        TreeCache position slots per DB (default 1000)\n"
+	          << "  --read-only             Force all databases to open read-only\n"
 	          << "  --help                  Show this help\n";
 }
 
@@ -77,6 +78,8 @@ int main(int argc, char* argv[]) {
 			splitCsv(needVal("--autoload"), cfg.autoload);
 		} else if (arg == "--tree-cache") {
 			cfg.treeCacheSize = static_cast<size_t>(std::stoull(needVal("--tree-cache")));
+		} else if (arg == "--read-only") {
+			cfg.readOnly = true;
 		} else if (arg == "--help" || arg == "-h") {
 			printUsage(argv[0]);
 			return 0;

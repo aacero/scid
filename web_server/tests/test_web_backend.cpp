@@ -5,7 +5,9 @@
 #include "uci_manager.hpp"
 
 #include "game.h"
+#include "pgnparse.h"
 #include "scidbase.h"
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <gtest/gtest.h>
@@ -180,4 +182,116 @@ TEST(BookManager, QueriesBundledPolyglotBook) {
 	// Top GM moves from starting position should have valid SAN and UCI
 	EXPECT_FALSE(res["moves"][0]["san"].get<std::string>().empty());
 	EXPECT_EQ(res["moves"][0]["uci"].get<std::string>().size(), 4u);
+}
+
+TEST(BaseManagerAdvanced, PositionMaterialTopGamesAndSi5Save) {
+	auto dir = makeTempDir("si5_advanced");
+	fs::path basePath = dir / "workbench";
+
+	// Create a writable SCID5 database with 2 games
+	{
+		scidBaseT db;
+		ASSERT_EQ(db.open("SCID5", FMODE_Create, basePath.c_str()), OK);
+		const char* pgn1 =
+		    "[Event \"Alpha Cup\"]\n[Site \"StAug\"]\n[Date \"2026.10.01\"]\n"
+		    "[Round \"1\"]\n[White \"Carlsen, Magnus\"]\n[Black \"Caruana, Fabiano\"]\n"
+		    "[Result \"1-0\"]\n[WhiteElo \"2835\"]\n[BlackElo \"2805\"]\n\n"
+		    "1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 4. Ba4 Nf6 1-0\n";
+		const char* pgn2 =
+		    "[Event \"Endgame Study\"]\n[Site \"StAug\"]\n[Date \"2026.10.02\"]\n"
+		    "[Round \"2\"]\n[White \"Alpha\"]\n[Black \"Beta\"]\n"
+		    "[Result \"1/2-1/2\"]\n[WhiteElo \"2200\"]\n[BlackElo \"2180\"]\n"
+		    "[SetUp \"1\"]\n[FEN \"8/8/8/8/8/2k5/2p5/2K2R2 w - - 0 1\"]\n\n"
+		    "1. Rf3+ Kd4 2. Kxc2 1/2-1/2\n";
+		Game g1, g2;
+		PgnParseLog log1, log2;
+		ASSERT_TRUE(pgnParseGame(pgn1, std::strlen(pgn1), g1, log1)) << log1.log;
+		ASSERT_TRUE(pgnParseGame(pgn2, std::strlen(pgn2), g2, log2)) << log2.log;
+		ASSERT_EQ(db.saveGame(&g1), OK);
+		ASSERT_EQ(db.saveGame(&g2), OK);
+		db.Close();
+	}
+
+	scidweb::ServerConfig cfg;
+	cfg.dbDirs = {dir};
+	cfg.ecoFile = fs::path(SCID_REPO_DIR) / "scid.eco";
+	scidweb::BaseManager mgr(cfg);
+
+	std::string err;
+	int status = 0;
+	auto opened = mgr.openBase("workbench", err, status);
+	ASSERT_FALSE(opened.is_null()) << err;
+	EXPECT_EQ(opened["readOnly"], false);
+	EXPECT_EQ(opened["numGames"], 2);
+	int baseId = opened["baseId"];
+
+	// 1. Opening tree should include summary & topGames ordered by Elo
+	auto tree = mgr.queryTree(
+	    baseId, "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
+	    "s1", 1, "", "frequency", false, err, status);
+	ASSERT_FALSE(tree.is_null()) << err;
+	EXPECT_EQ(tree["totalGames"], 1);
+	EXPECT_EQ(tree["summary"]["whiteWins"], 1);
+	ASSERT_EQ(tree["topGames"].size(), 1u);
+	EXPECT_EQ(tree["topGames"][0]["white"], "Carlsen, Magnus");
+	EXPECT_EQ(tree["topGames"][0]["ply"], 1);
+
+	// 2. Position search (exact after 1. e4 e5 2. Nf3 Nc6)
+	scidweb::PositionSearchQuery pq;
+	pq.fen = "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3";
+	pq.searchType = "exact";
+	auto posRes = mgr.searchPosition(baseId, "s1", pq, err, status);
+	ASSERT_FALSE(posRes.is_null()) << err;
+	EXPECT_EQ(posRes["matched"], 1);
+
+	// 3. Material search (K+R vs K+P: 0 queens, 1 white rook, 0 black rooks, 0 minors, 0 white pawns, 1 black pawn)
+	scidweb::MaterialSearchQuery mq;
+	mq.wqMax = 0; mq.bqMax = 0;
+	mq.wrMin = 1; mq.wrMax = 1; mq.brMax = 0;
+	mq.wbMax = 0; mq.bbMax = 0; mq.wnMax = 0; mq.bnMax = 0;
+	mq.wpMax = 0; mq.bpMin = 1; mq.bpMax = 1;
+	mq.minMove = 0;
+	auto matRes = mgr.searchMaterial(baseId, "s1", mq, err, status);
+	ASSERT_FALSE(matRes.is_null()) << err;
+	EXPECT_EQ(matRes["matched"], 1);
+
+	// 4. Save edited Game #1 (replace with comment + NAG + variation)
+	const std::string editedPgn =
+	    "[Event \"Alpha Cup\"]\n[Site \"StAug\"]\n[Date \"2026.10.01\"]\n"
+	    "[Round \"1\"]\n[White \"Carlsen, Magnus\"]\n[Black \"Caruana, Fabiano\"]\n"
+	    "[Result \"1-0\"]\n[WhiteElo \"2835\"]\n[BlackElo \"2805\"]\n\n"
+	    "1. e4 e5 2. Nf3 Nc6 3. Bb5 $1 {Ruy Lopez} (3. Bc4 Bc5) 3... a6 4. Ba4 Nf6 1-0\n";
+	auto saved1 = mgr.saveGame(baseId, 1, editedPgn, err, status);
+	ASSERT_FALSE(saved1.is_null()) << err;
+	EXPECT_EQ(saved1["replaced"], true);
+	EXPECT_EQ(saved1["gameNum"], 1);
+	EXPECT_EQ(saved1["numGames"], 2);
+	EXPECT_EQ(saved1["game"]["moves"][4]["san"], "Bb5");
+	EXPECT_EQ(saved1["game"]["moves"][4]["comment"], "Ruy Lopez");
+	ASSERT_FALSE(saved1["game"]["moves"][4]["nags"].empty());
+	EXPECT_EQ(saved1["game"]["moves"][4]["nags"][0], "!");
+	ASSERT_EQ(saved1["game"]["moves"][4]["variations"].size(), 1u);
+
+	// 5. Append new Game #3 (gameNum == 0)
+	const std::string newPgn =
+	    "[Event \"New Prep\"]\n[White \"Acero\"]\n[Black \"Opponent\"]\n[Result \"*\"]\n\n"
+	    "1. d4 d5 2. c4 e6 *\n";
+	auto saved3 = mgr.saveGame(baseId, 0, newPgn, err, status);
+	ASSERT_FALSE(saved3.is_null()) << err;
+	EXPECT_EQ(saved3["replaced"], false);
+	EXPECT_EQ(saved3["gameNum"], 3);
+	EXPECT_EQ(saved3["numGames"], 3);
+
+	// 6. Read-only mode must refuse save with 403
+	scidweb::ServerConfig roCfg = cfg;
+	roCfg.readOnly = true;
+	scidweb::BaseManager roMgr(roCfg);
+	auto roOpened = roMgr.openBase("workbench", err, status);
+	ASSERT_FALSE(roOpened.is_null()) << err;
+	EXPECT_EQ(roOpened["readOnly"], true);
+	auto denied = roMgr.saveGame(roOpened["baseId"], 1, editedPgn, err, status);
+	EXPECT_TRUE(denied.is_null());
+	EXPECT_EQ(status, 403);
+
+	fs::remove_all(dir);
 }

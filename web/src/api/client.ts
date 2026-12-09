@@ -8,7 +8,10 @@ import type {
   HeaderSearchParams,
   HeaderSearchResponse,
   HealthResponse,
+  MaterialSearchParams,
   OpenBase,
+  PositionSearchParams,
+  SaveGameResponse,
   TreeResponse,
 } from "./types";
 
@@ -86,6 +89,41 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ sessionId, ...params }),
+    });
+  },
+
+  searchPosition(
+    baseId: number,
+    sessionId: string,
+    params: PositionSearchParams
+  ): Promise<HeaderSearchResponse> {
+    return reqJson(`${BASE_URL}/bases/${baseId}/search/position`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sessionId, ...params }),
+    });
+  },
+
+  searchMaterial(
+    baseId: number,
+    sessionId: string,
+    params: MaterialSearchParams
+  ): Promise<HeaderSearchResponse> {
+    return reqJson(`${BASE_URL}/bases/${baseId}/search/material`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sessionId, ...params }),
+    });
+  },
+
+  saveGame(
+    baseId: number,
+    body: { gameNum?: number | null; pgn: string }
+  ): Promise<SaveGameResponse> {
+    return reqJson(`${BASE_URL}/bases/${baseId}/games/save`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
     });
   },
 

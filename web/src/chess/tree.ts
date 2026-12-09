@@ -209,6 +209,21 @@ const NAG_GLYPHS: Record<number, string> = {
   19: "-+",
 };
 
+export const QUICK_MOVE_NAGS = ["!", "?", "!!", "??", "!?", "?!"] as const;
+export const QUICK_EVAL_NAGS = ["=", "⩲", "⩱", "±", "∓", "+-", "-+", "∞"] as const;
+
+const GLYPH_TO_NAG_CODE: Record<string, number> = Object.fromEntries(
+  Object.entries(NAG_GLYPHS).map(([k, v]) => [v, Number(k)])
+);
+
+function nagToPgnToken(nag: string): string {
+  const trimmed = nag.trim();
+  if (!trimmed) return "";
+  if (/^\$\d+$/.test(trimmed)) return trimmed;
+  const code = GLYPH_TO_NAG_CODE[trimmed];
+  return code !== undefined ? `$${code}` : "";
+}
+
 function formatNags(nags?: number[]): string[] {
   if (!nags || nags.length === 0) return [];
   return nags.map((n) => NAG_GLYPHS[n] ?? `$${n}`);
@@ -408,4 +423,292 @@ export function switchSiblingVariation(
   if (idx === -1) return null;
   const nextIdx = (idx + delta + parent.children.length) % parent.children.length;
   return parent.children[nextIdx];
+}
+
+export function findNodeAtMainlinePly(tree: GameTree, targetPly: number): string {
+  let id = tree.rootId;
+  while (id) {
+    const node = tree.nodes[id];
+    if (!node || node.ply >= targetPly || node.children.length === 0) break;
+    id = node.children[0];
+  }
+  return id;
+}
+
+export function setNodeComment(
+  tree: GameTree,
+  nodeId: string,
+  comment: string
+): GameTree {
+  const node = tree.nodes[nodeId];
+  if (!node) return tree;
+  const next: GameTree = {
+    ...tree,
+    nodes: {
+      ...tree.nodes,
+      [nodeId]: { ...node, comment },
+    },
+  };
+  return { ...next, pgn: serializeTreeToPgn(next) };
+}
+
+export function toggleNodeNag(
+  tree: GameTree,
+  nodeId: string,
+  glyph: string
+): GameTree {
+  const node = tree.nodes[nodeId];
+  if (!node || nodeId === tree.rootId) return tree;
+  const moveSet = new Set<string>(QUICK_MOVE_NAGS);
+  const evalSet = new Set<string>(QUICK_EVAL_NAGS);
+  const has = node.nags.includes(glyph);
+  let nextNags: string[];
+  if (has) {
+    nextNags = node.nags.filter((n) => n !== glyph);
+  } else if (moveSet.has(glyph)) {
+    nextNags = [glyph, ...node.nags.filter((n) => !moveSet.has(n))];
+  } else if (evalSet.has(glyph)) {
+    nextNags = [...node.nags.filter((n) => !evalSet.has(n)), glyph];
+  } else {
+    nextNags = [...node.nags, glyph];
+  }
+  const next: GameTree = {
+    ...tree,
+    nodes: {
+      ...tree.nodes,
+      [nodeId]: { ...node, nags: nextNags },
+    },
+  };
+  return { ...next, pgn: serializeTreeToPgn(next) };
+}
+
+export function canPromoteVariation(tree: GameTree, nodeId: string): boolean {
+  let cur: TreeMoveNode | undefined = tree.nodes[nodeId];
+  while (cur && cur.parentId) {
+    const parent: TreeMoveNode | undefined = tree.nodes[cur.parentId];
+    if (!parent) break;
+    if (parent.children.indexOf(cur.id) > 0) return true;
+    cur = parent;
+  }
+  return false;
+}
+
+export function promoteVariation(tree: GameTree, nodeId: string): GameTree {
+  let cur: TreeMoveNode | undefined = tree.nodes[nodeId];
+  while (cur && cur.parentId) {
+    const parent: TreeMoveNode | undefined = tree.nodes[cur.parentId];
+    if (!parent) break;
+    const idx = parent.children.indexOf(cur.id);
+    if (idx > 0) {
+      const nextChildren = [...parent.children];
+      nextChildren.splice(idx, 1);
+      nextChildren.unshift(cur.id);
+      const next: GameTree = {
+        ...tree,
+        nodes: {
+          ...tree.nodes,
+          [parent.id]: { ...parent, children: nextChildren },
+        },
+      };
+      return { ...next, pgn: serializeTreeToPgn(next) };
+    }
+    cur = parent;
+  }
+  return tree;
+}
+
+function collectSubtreeIds(
+  nodes: Record<string, TreeMoveNode>,
+  startId: string,
+  out: Set<string>
+) {
+  out.add(startId);
+  const node = nodes[startId];
+  if (!node) return;
+  for (const cid of node.children) {
+    collectSubtreeIds(nodes, cid, out);
+  }
+}
+
+export function deleteFromNode(
+  tree: GameTree,
+  nodeId: string
+): { tree: GameTree; nextNodeId: string } {
+  if (nodeId === tree.rootId) {
+    return { tree: truncateAfterNode(tree, tree.rootId), nextNodeId: tree.rootId };
+  }
+  const node = tree.nodes[nodeId];
+  if (!node || !node.parentId) return { tree, nextNodeId: nodeId };
+  const parent = tree.nodes[node.parentId];
+  if (!parent) return { tree, nextNodeId: tree.rootId };
+
+  const toRemove = new Set<string>();
+  collectSubtreeIds(tree.nodes, nodeId, toRemove);
+  const nextNodes: Record<string, TreeMoveNode> = {};
+  for (const [k, v] of Object.entries(tree.nodes)) {
+    if (!toRemove.has(k)) nextNodes[k] = v;
+  }
+  nextNodes[parent.id] = {
+    ...parent,
+    children: parent.children.filter((cid) => cid !== nodeId),
+  };
+  const next: GameTree = { ...tree, nodes: nextNodes };
+  return {
+    tree: { ...next, pgn: serializeTreeToPgn(next) },
+    nextNodeId: parent.id,
+  };
+}
+
+export function truncateAfterNode(tree: GameTree, nodeId: string): GameTree {
+  const node = tree.nodes[nodeId];
+  if (!node || node.children.length === 0) return tree;
+  const toRemove = new Set<string>();
+  for (const cid of node.children) {
+    collectSubtreeIds(tree.nodes, cid, toRemove);
+  }
+  const nextNodes: Record<string, TreeMoveNode> = {};
+  for (const [k, v] of Object.entries(tree.nodes)) {
+    if (!toRemove.has(k)) nextNodes[k] = v;
+  }
+  nextNodes[nodeId] = { ...node, children: [] };
+  const next: GameTree = { ...tree, nodes: nextNodes };
+  return { ...next, pgn: serializeTreeToPgn(next) };
+}
+
+export function updateGameTags(
+  tree: GameTree,
+  tags: Record<string, string>
+): GameTree {
+  const cleaned: Record<string, string> = {};
+  for (const [k, v] of Object.entries(tags)) {
+    const trimmed = v.trim();
+    if (trimmed) cleaned[k] = trimmed;
+  }
+  const next: GameTree = { ...tree, tags: cleaned };
+  return { ...next, pgn: serializeTreeToPgn(next) };
+}
+
+function escapePgnTagValue(val: string): string {
+  return val.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+}
+
+function sanitizeComment(c: string): string {
+  return c.replace(/\}/g, ")").replace(/\{/g, "(").trim();
+}
+
+export function serializeTreeToPgn(tree: GameTree): string {
+  const root = tree.nodes[tree.rootId];
+  const startFen = root?.fen || START_FEN;
+  const tags: Record<string, string> = { ...tree.tags };
+
+  const rosterKeys = [
+    "Event",
+    "Site",
+    "Date",
+    "Round",
+    "White",
+    "Black",
+    "Result",
+  ] as const;
+  const defaults: Record<string, string> = {
+    Event: "?",
+    Site: "?",
+    Date: "????.??.??",
+    Round: "?",
+    White: "?",
+    Black: "?",
+    Result: "*",
+  };
+
+  if (startFen !== START_FEN) {
+    tags.SetUp = "1";
+    tags.FEN = startFen;
+  } else {
+    delete tags.SetUp;
+    delete tags.FEN;
+  }
+
+  const headerLines: string[] = [];
+  const emitted = new Set<string>();
+  for (const k of rosterKeys) {
+    const val = (tags[k] || defaults[k]).trim() || defaults[k];
+    headerLines.push(`[${k} "${escapePgnTagValue(val)}"]`);
+    emitted.add(k);
+  }
+  for (const [k, v] of Object.entries(tags)) {
+    if (emitted.has(k) || !v.trim()) continue;
+    headerLines.push(`[${k} "${escapePgnTagValue(v.trim())}"]`);
+  }
+
+  const tokens: string[] = [];
+  const rootComment = sanitizeComment(root?.comment || "");
+  if (rootComment) tokens.push(`{${rootComment}}`);
+
+  function emitLine(startId: string) {
+    let curId: string | undefined = startId;
+    let forceDots = true;
+    while (curId) {
+      const node: TreeMoveNode | undefined = tree.nodes[curId];
+      if (!node) break;
+      const parent = node.parentId ? tree.nodes[node.parentId] : null;
+      const pre = sanitizeComment(node.preComment || "");
+      if (pre) tokens.push(`{${pre}}`);
+
+      const fullMove = Math.floor((node.ply + 1) / 2);
+      const isWhite = node.ply % 2 === 1;
+      if (isWhite) {
+        tokens.push(`${fullMove}.`);
+      } else if (forceDots) {
+        tokens.push(`${fullMove}...`);
+      }
+      tokens.push(node.san);
+
+      for (const nag of node.nags) {
+        const tok = nagToPgnToken(nag);
+        if (tok) tokens.push(tok);
+      }
+
+      const comment = sanitizeComment(node.comment || "");
+      if (comment) tokens.push(`{${comment}}`);
+
+      if (parent && parent.children[0] === node.id && parent.children.length > 1) {
+        for (let i = 1; i < parent.children.length; i++) {
+          tokens.push("(");
+          emitLine(parent.children[i]);
+          tokens.push(")");
+        }
+        forceDots = true;
+      } else {
+        forceDots = Boolean(comment);
+      }
+
+      curId = node.children[0];
+    }
+  }
+
+  if (root && root.children.length > 0) {
+    emitLine(root.children[0]);
+    for (let i = 1; i < root.children.length; i++) {
+      tokens.push("(");
+      emitLine(root.children[i]);
+      tokens.push(")");
+    }
+  }
+
+  const resultVal = (tags.Result || "*").trim() || "*";
+  tokens.push(resultVal);
+
+  // Join tokens cleanly without extra spaces inside parens
+  let moveText = "";
+  for (const tok of tokens) {
+    if (!moveText) {
+      moveText = tok;
+    } else if (tok === ")" || moveText.endsWith("(")) {
+      moveText += tok;
+    } else {
+      moveText += " " + tok;
+    }
+  }
+
+  return `${headerLines.join("\n")}\n\n${moveText}\n`;
 }

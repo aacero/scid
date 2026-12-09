@@ -46,6 +46,7 @@ struct ServerConfig {
 	std::filesystem::path staticDir;
 	std::vector<std::string> autoload;
 	size_t treeCacheSize = 1000;
+	bool readOnly = false;
 };
 
 /// Verify that `candidate` resolves inside one of `roots` (canonical containment).

@@ -6,14 +6,14 @@ It leaves the classic Tcl/Tk `scid` binary completely untouched and is opt-in vi
 
 ---
 
-## Features (v1 — Read-Only Workbench)
+## Features
 
-- **Native SCID Database Engine:** Opens SCID5 (`.si5`), SCID4 (`.si4`), and PGN databases directly in C++ (`FMODE_ReadOnly`) — fast startup and sub-second Opening Tree queries even on 13M+ game mega-databases.
+- **Native SCID Database Engine:** Opens SCID5 (`.si5`), SCID4 (`.si4`), and PGN databases directly in C++ — automatically opening writable `.si5`/`.si4` databases read-write while transparently falling back to `FMODE_ReadOnly` on `0444` reference databases (or globally with `--read-only`). Fast startup and sub-second Opening Tree queries even on 13M+ game mega-databases.
 - **Virtualized Game List:** Sortable, filterable game list supporting 10M+ games via windowed `@tanstack/react-virtual` pagination.
-- **Header Search & Position Filtering:** Full SCID header search (`search_index`) plus Opening Tree position filtering.
-- **Opening Tree & Polyglot `.bin` Books:** Live W/D/L bars, average/performance Elo, ECO classification (`scid.eco`), and Polyglot opening book browser.
+- **Header, Position & Material Search:** Full SCID index header search (`search_index`), board/position search (Exact, Pawn Structure, Pawn Files, Exact Material; variations & flipped colors), and Material & Piece Pattern search (`MaterialMatch` with quick endgame/structure presets), composable with `RESET` / `AND` / `OR` filter operations.
+- **Opening Tree, Reference DB & Polyglot `.bin` Books:** Live W/D/L summary & move bars, average/performance Elo, ECO classification (`scid.eco`), independent Reference DB switcher, clickable Top Games list (jumps straight to the matching ply), and Polyglot opening book browser.
 - **Streaming UCI Engine Analysis:** Server-Sent Events (SSE) MultiPV analysis with evaluation bar, best-move & tree-move arrows, and multi-move PV click-through.
-- **Interactive Board & Notation:** Chessground board with pawn promotion picker, Paste FEN / Paste PGN loader, local move exploration, comments/NAGs/variations, and FEN/PGN copy.
+- **Interactive Board, Editing & Saving to `.si5`:** Chessground board with pawn promotion picker, Paste FEN / Paste PGN loader, inline move comments & NAG chips, variation promotion/deletion/truncation, game header editor, and direct Save / Save as New persistence back to writable `.si5`/`.si4` databases.
 - **Resizable & Relocatable Panes:** Drag any pane border to resize, drag `⋮⋮` pane headers to split or swap panes, choose built-in layout presets, with persistence in `localStorage`.
 
 ---
@@ -72,6 +72,7 @@ npm run build
 | `--static-dir <dir>` | *(none)* | Directory containing the built `web/dist/` static assets |
 | `--autoload <ids>` | *(none)* | Comma-separated relative catalog IDs to open at startup |
 | `--tree-cache <n>` | `1000` | `TreeCache` position slots per open database |
+| `--read-only` | *(off)* | Force all databases to open read-only (disable `/games/save`) |
 
 ### `engines.json` Format
 
@@ -96,6 +97,6 @@ npm run build
 
 ## Security & Safety Model
 
-- **Read-only by design:** All databases are opened with `FMODE_ReadOnly`, so `scid-web` will never modify or corrupt live `.si5` files.
+- **Filesystem-respecting write safety:** Writable `.si5`/`.si4` databases open read-write for `/api/v1/bases/:id/games/save`, while read-only files (`0444`, e.g. reference mega-databases) and PGN files transparently open `FMODE_ReadOnly` and refuse writes with HTTP `403`. Pass `--read-only` to enforce global read-only mode.
 - **Canonical path allowlisting:** Database and book catalog lookups reject path traversal (`..` or paths outside configured `--db-dir` / `--book-dir`).
 - **Loopback default:** Binds to `127.0.0.1` by default with no built-in authentication. For remote/LAN/tablet access, front it with an authenticated reverse proxy or private mesh VPN (e.g. Tailscale Serve).

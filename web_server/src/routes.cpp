@@ -162,6 +162,31 @@ void registerRoutes(httplib::Server& server, BaseManager& bases,
 		sendJson(res, status, out);
 	});
 
+	// Save (replace or append) a game in PGN format to a writable database
+	server.Post(R"(/api/v1/bases/(\d+)/games/save)", [&](const httplib::Request& req, httplib::Response& res) {
+		int baseId = std::stoi(req.matches[1]);
+		auto body = parseBody(req, res);
+		if (!body) return;
+
+		uint32_t gameNum = 0;
+		if (body->contains("gameNum") && !(*body)["gameNum"].is_null()) {
+			gameNum = (*body)["gameNum"].get<uint32_t>();
+		}
+		std::string pgn = body->value("pgn", "");
+		if (pgn.empty()) {
+			sendError(res, 400, "Missing 'pgn'");
+			return;
+		}
+		std::string err;
+		int status = 200;
+		auto out = bases.saveGame(baseId, gameNum, pgn, err, status);
+		if (out.is_null()) {
+			sendError(res, status, err);
+			return;
+		}
+		sendJson(res, status, out);
+	});
+
 	// Header search
 	server.Post(R"(/api/v1/bases/(\d+)/search/header)", [&](const httplib::Request& req, httplib::Response& res) {
 		int baseId = std::stoi(req.matches[1]);
@@ -193,6 +218,93 @@ void registerRoutes(httplib::Server& server, BaseManager& bases,
 		std::string err;
 		int status = 200;
 		auto out = bases.searchHeader(baseId, sessionId, q, err, status);
+		if (out.is_null()) {
+			sendError(res, status, err);
+			return;
+		}
+		sendJson(res, status, out);
+	});
+
+	// Position / board search
+	server.Post(R"(/api/v1/bases/(\d+)/search/position)", [&](const httplib::Request& req, httplib::Response& res) {
+		int baseId = std::stoi(req.matches[1]);
+		auto body = parseBody(req, res);
+		if (!body) return;
+
+		std::string sessionId = body->value("sessionId", "default");
+		PositionSearchQuery q;
+		q.fen = body->value("fen", "");
+		if (q.fen.empty()) {
+			sendError(res, 400, "Missing 'fen'");
+			return;
+		}
+		q.searchType = body->value("searchType", "exact");
+		q.inVariations = body->value("inVariations", false);
+		q.ignoreColors = body->value("ignoreColors", false);
+		q.filterOp = body->value("filterOp", "RESET");
+
+		std::string err;
+		int status = 200;
+		auto out = bases.searchPosition(baseId, sessionId, q, err, status);
+		if (out.is_null()) {
+			sendError(res, status, err);
+			return;
+		}
+		sendJson(res, status, out);
+	});
+
+	// Material & piece pattern search
+	server.Post(R"(/api/v1/bases/(\d+)/search/material)", [&](const httplib::Request& req, httplib::Response& res) {
+		int baseId = std::stoi(req.matches[1]);
+		auto body = parseBody(req, res);
+		if (!body) return;
+
+		std::string sessionId = body->value("sessionId", "default");
+		MaterialSearchQuery q;
+		q.wqMin = body->value("wqMin", 0);
+		q.wqMax = body->value("wqMax", 9);
+		q.bqMin = body->value("bqMin", 0);
+		q.bqMax = body->value("bqMax", 9);
+		q.wrMin = body->value("wrMin", 0);
+		q.wrMax = body->value("wrMax", 10);
+		q.brMin = body->value("brMin", 0);
+		q.brMax = body->value("brMax", 10);
+		q.wbMin = body->value("wbMin", 0);
+		q.wbMax = body->value("wbMax", 10);
+		q.bbMin = body->value("bbMin", 0);
+		q.bbMax = body->value("bbMax", 10);
+		q.wnMin = body->value("wnMin", 0);
+		q.wnMax = body->value("wnMax", 10);
+		q.bnMin = body->value("bnMin", 0);
+		q.bnMax = body->value("bnMax", 10);
+		q.wpMin = body->value("wpMin", 0);
+		q.wpMax = body->value("wpMax", 8);
+		q.bpMin = body->value("bpMin", 0);
+		q.bpMax = body->value("bpMax", 8);
+		q.minMove = body->value("minMove", 1);
+		q.maxMove = body->value("maxMove", 999);
+		q.matchLength = body->value("matchLength", 1);
+		q.bishops = body->value("bishops", "any");
+		q.diffMin = body->value("diffMin", -40);
+		q.diffMax = body->value("diffMax", 40);
+		q.ignoreColors = body->value("ignoreColors", false);
+		q.filterOp = body->value("filterOp", "RESET");
+		if (body->contains("patterns") && (*body)["patterns"].is_array()) {
+			for (const auto& item : (*body)["patterns"]) {
+				MaterialPatternSpec spec;
+				spec.piece = item.value("piece", "");
+				spec.file = item.value("file", "");
+				spec.rank = item.value("rank", "");
+				spec.exclude = item.value("exclude", false);
+				if (!spec.piece.empty()) {
+					q.patterns.push_back(std::move(spec));
+				}
+			}
+		}
+
+		std::string err;
+		int status = 200;
+		auto out = bases.searchMaterial(baseId, sessionId, q, err, status);
 		if (out.is_null()) {
 			sendError(res, status, err);
 			return;

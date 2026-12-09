@@ -7,16 +7,26 @@ import type {
   EngineInfoEvent,
   EngineSpec,
   HeaderSearchParams,
+  MaterialSearchParams,
   OpenBase,
+  PositionSearchParams,
   TreeResponse,
 } from "./api/types";
 import {
   buildGameTree,
   createEmptyTree,
+  deleteFromNode,
+  findNodeAtMainlinePly,
   getEndOfLine,
   playUciMove,
   playUciMoves,
+  promoteVariation,
+  serializeTreeToPgn,
+  setNodeComment,
   switchSiblingVariation,
+  toggleNodeNag,
+  truncateAfterNode,
+  updateGameTags,
   type GameTree,
 } from "./chess/tree";
 import { TopBar } from "./components/TopBar";
@@ -28,6 +38,7 @@ import { GameListPane } from "./components/GameListPane";
 import { CatalogDialog } from "./components/CatalogDialog";
 import { HeaderSearchDialog } from "./components/HeaderSearchDialog";
 import { LoadPositionDialog } from "./components/LoadPositionDialog";
+import { GameHeadersDialog } from "./components/GameHeadersDialog";
 import { DockWorkspace } from "./components/DockWorkspace";
 import {
   LAYOUT_PRESETS,
@@ -76,9 +87,9 @@ export function App() {
   const [openBases, setOpenBases] = useState<OpenBase[]>([]);
   const [activeBaseId, setActiveBaseId] = useState<number | null>(null);
 
-  // Per-base header filter state
+  // Per-base search filter state (header / position / material)
   const [headerFilters, setHeaderFilters] = useState<
-    Record<number, { filterId: string; matched: number; total: number }>
+    Record<number, { filterId: string; matched: number; total: number; label: string }>
   >({});
   const [treeFilterId, setTreeFilterId] = useState<string>("");
   const [filterByPosition, setFilterByPosition] = useState(false);
@@ -88,6 +99,7 @@ export function App() {
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [loadOpen, setLoadOpen] = useState(false);
+  const [headersOpen, setHeadersOpen] = useState(false);
   const [gameListCollapsed, setGameListCollapsed] = useState(false);
   const [layout, setLayout] = useState<DockNode>(() => loadSavedLayout());
 
@@ -136,9 +148,16 @@ export function App() {
   const [currentNodeId, setCurrentNodeId] = useState<string>("root");
   const [orientation, setOrientation] = useState<"white" | "black">("white");
   const [selectedGameNum, setSelectedGameNum] = useState<number | null>(null);
+  const [isDirty, setIsDirty] = useState(false);
+  const [savingGame, setSavingGame] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<{
+    kind: "ok" | "error";
+    text: string;
+  } | null>(null);
 
   // Explorer state
   const [explorerTab, setExplorerTab] = useState<"tree" | "book">("tree");
+  const [treeBaseId, setTreeBaseId] = useState<number | null>(null);
   const [treeSort, setTreeSort] = useState<"frequency" | "score" | "alpha">(
     "frequency"
   );
@@ -248,29 +267,37 @@ export function App() {
       });
   }, [engineRunning, selectedEngineId, currentFen, multipv]);
 
-  // Query Opening Tree whenever active base, FEN, sort, header filter, or filterByPosition changes
+  // Query Opening Tree whenever tree base, FEN, sort, header filter, or filterByPosition changes
   const activeHeaderFilter =
     activeBaseId !== null ? headerFilters[activeBaseId] : undefined;
+  const effectiveTreeBaseId = treeBaseId ?? activeBaseId;
+  const isCustomRefTree =
+    treeBaseId !== null && activeBaseId !== null && treeBaseId !== activeBaseId;
+  const treeHeaderFilterId =
+    effectiveTreeBaseId !== null && !isCustomRefTree
+      ? headerFilters[effectiveTreeBaseId]?.filterId || ""
+      : "";
 
   useEffect(() => {
-    if (activeBaseId === null) {
+    if (effectiveTreeBaseId === null) {
       setTreeData(null);
       return;
     }
     const ctrl = new AbortController();
     const reqId = ++treeReqIdRef.current;
     setTreeLoading(true);
+    const applyFilter = filterByPosition && !isCustomRefTree;
 
     api
       .queryTree(
-        activeBaseId,
+        effectiveTreeBaseId,
         {
           fen: currentFen,
           sessionId: sessionIdRef.current,
           reqId,
-          filterId: activeHeaderFilter?.filterId || "",
+          filterId: treeHeaderFilterId,
           sort: treeSort,
-          applyToFilter: filterByPosition,
+          applyToFilter: applyFilter,
         },
         ctrl.signal
       )
@@ -280,7 +307,7 @@ export function App() {
         if (res.eco || res.ecoName) {
           setEcoInfo({ eco: res.eco || "", name: res.ecoName || "" });
         }
-        if (filterByPosition && res.treeFilterId) {
+        if (applyFilter && res.treeFilterId) {
           setTreeFilterId(res.treeFilterId);
           setFilterVersion((v) => v + 1);
         }
@@ -298,23 +325,24 @@ export function App() {
 
     return () => ctrl.abort();
   }, [
-    activeBaseId,
+    effectiveTreeBaseId,
+    isCustomRefTree,
     currentFen,
     treeSort,
-    activeHeaderFilter?.filterId,
+    treeHeaderFilterId,
     filterByPosition,
   ]);
 
   // Fallback ECO lookup when no base is open
   useEffect(() => {
-    if (activeBaseId !== null) return;
+    if (effectiveTreeBaseId !== null) return;
     const ctrl = new AbortController();
     api
       .lookupEco(currentFen, ctrl.signal)
       .then((res) => setEcoInfo(res))
       .catch(() => {});
     return () => ctrl.abort();
-  }, [activeBaseId, currentFen]);
+  }, [effectiveTreeBaseId, currentFen]);
 
   // Query Polyglot book moves
   useEffect(() => {
@@ -337,7 +365,11 @@ export function App() {
     (uci: string) => {
       const next = playUciMove(gameTree, currentNodeId, uci);
       if (!next) return;
-      setGameTree(next.tree);
+      if (next.tree !== gameTree) {
+        setGameTree({ ...next.tree, pgn: serializeTreeToPgn(next.tree) });
+        setIsDirty(true);
+        setSaveStatus(null);
+      }
       setCurrentNodeId(next.nextNodeId);
     },
     [gameTree, currentNodeId]
@@ -347,11 +379,57 @@ export function App() {
     (ucis: string[]) => {
       const next = playUciMoves(gameTree, currentNodeId, ucis);
       if (!next) return;
-      setGameTree(next.tree);
+      if (next.tree !== gameTree) {
+        setGameTree({ ...next.tree, pgn: serializeTreeToPgn(next.tree) });
+        setIsDirty(true);
+        setSaveStatus(null);
+      }
       setCurrentNodeId(next.nextNodeId);
     },
     [gameTree, currentNodeId]
   );
+
+  // Game editing callbacks
+  const handleCommentChange = useCallback((nodeId: string, comment: string) => {
+    setGameTree((prev) => setNodeComment(prev, nodeId, comment));
+    setIsDirty(true);
+    setSaveStatus(null);
+  }, []);
+
+  const handleToggleNag = useCallback((nodeId: string, glyph: string) => {
+    setGameTree((prev) => toggleNodeNag(prev, nodeId, glyph));
+    setIsDirty(true);
+    setSaveStatus(null);
+  }, []);
+
+  const handlePromoteVariation = useCallback((nodeId: string) => {
+    setGameTree((prev) => promoteVariation(prev, nodeId));
+    setIsDirty(true);
+    setSaveStatus(null);
+  }, []);
+
+  const handleDeleteFromNode = useCallback(
+    (nodeId: string) => {
+      const res = deleteFromNode(gameTree, nodeId);
+      setGameTree(res.tree);
+      setCurrentNodeId(res.nextNodeId);
+      setIsDirty(true);
+      setSaveStatus(null);
+    },
+    [gameTree]
+  );
+
+  const handleTruncateAfterNode = useCallback((nodeId: string) => {
+    setGameTree((prev) => truncateAfterNode(prev, nodeId));
+    setIsDirty(true);
+    setSaveStatus(null);
+  }, []);
+
+  const handleSaveTags = useCallback((nextTags: Record<string, string>) => {
+    setGameTree((prev) => updateGameTags(prev, nextTags));
+    setIsDirty(true);
+    setSaveStatus(null);
+  }, []);
 
   const handleBack = useCallback(() => {
     const parentId = gameTree.nodes[currentNodeId]?.parentId;
@@ -388,7 +466,7 @@ export function App() {
       const tag = targetEl?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       if (targetEl?.getAttribute("role") === "separator") return;
-      if (catalogOpen || searchOpen || loadOpen) return;
+      if (catalogOpen || searchOpen || loadOpen || headersOpen) return;
 
       if (e.key === "ArrowRight") {
         e.preventDefault();
@@ -424,6 +502,7 @@ export function App() {
     catalogOpen,
     searchOpen,
     loadOpen,
+    headersOpen,
     gameTree,
     currentNodeId,
     handleBack,
@@ -447,6 +526,9 @@ export function App() {
 
   const handleCloseDb = async (baseId: number) => {
     await api.closeBase(baseId).catch(() => {});
+    if (treeBaseId === baseId) {
+      setTreeBaseId(null);
+    }
     setOpenBases((prev) => {
       const remaining = prev.filter((b) => b.baseId !== baseId);
       if (activeBaseId === baseId) {
@@ -464,11 +546,86 @@ export function App() {
       setGameTree(tree);
       setCurrentNodeId(tree.rootId);
       setSelectedGameNum(gameNum);
+      setIsDirty(false);
+      setSaveStatus(null);
       if (detail.eco || detail.ecoName) {
         setEcoInfo({ eco: detail.eco, name: detail.ecoName });
       }
     } catch (err) {
       console.error("Failed to load game:", err);
+    }
+  };
+
+  const handleOpenTopGame = async (
+    baseId: number,
+    gameNum: number,
+    ply: number
+  ) => {
+    try {
+      const detail = await api.getGame(baseId, gameNum);
+      const tree = buildGameTree(detail);
+      const targetNodeId = ply > 0 ? findNodeAtMainlinePly(tree, ply) : tree.rootId;
+      setGameTree(tree);
+      setCurrentNodeId(targetNodeId);
+      setSelectedGameNum(baseId === activeBaseId ? gameNum : null);
+      setIsDirty(false);
+      setSaveStatus(null);
+      if (detail.eco || detail.ecoName) {
+        setEcoInfo({ eco: detail.eco, name: detail.ecoName });
+      }
+    } catch (err) {
+      console.error("Failed to open top game:", err);
+    }
+  };
+
+  const handleSaveGame = async (
+    targetBaseId: number,
+    replaceExisting: boolean
+  ) => {
+    setSavingGame(true);
+    setSaveStatus(null);
+    try {
+      const pgn = serializeTreeToPgn(gameTree);
+      const prevFen = currentNode.fen;
+      const prevPly = currentNode.ply;
+      const res = await api.saveGame(targetBaseId, {
+        gameNum: replaceExisting && gameTree.gameNum ? gameTree.gameNum : 0,
+        pgn,
+      });
+      const nextTree = buildGameTree(res.game);
+      // Restore cursor to matching FEN+ply if still present in saved game
+      let nextNodeId = nextTree.rootId;
+      for (const node of Object.values(nextTree.nodes)) {
+        if (node.ply === prevPly && node.fen === prevFen) {
+          nextNodeId = node.id;
+          break;
+        }
+      }
+      setGameTree(nextTree);
+      setCurrentNodeId(nextNodeId);
+      if (targetBaseId === activeBaseId) {
+        setSelectedGameNum(res.gameNum);
+      }
+      setIsDirty(false);
+      setOpenBases((prev) =>
+        prev.map((b) =>
+          b.baseId === targetBaseId ? { ...b, numGames: res.numGames } : b
+        )
+      );
+      setFilterVersion((v) => v + 1);
+      setSaveStatus({
+        kind: "ok",
+        text: res.replaced
+          ? `Saved Game #${res.gameNum}`
+          : `Added as Game #${res.gameNum}`,
+      });
+    } catch (err) {
+      setSaveStatus({
+        kind: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setSavingGame(false);
     }
   };
 
@@ -485,6 +642,45 @@ export function App() {
         filterId: res.filterId,
         matched: res.matched,
         total: res.total,
+        label: "Header",
+      },
+    }));
+    setFilterVersion((v) => v + 1);
+  };
+
+  const handlePositionSearch = async (params: PositionSearchParams) => {
+    if (activeBaseId === null) return;
+    const res = await api.searchPosition(
+      activeBaseId,
+      sessionIdRef.current,
+      params
+    );
+    setHeaderFilters((prev) => ({
+      ...prev,
+      [activeBaseId]: {
+        filterId: res.filterId,
+        matched: res.matched,
+        total: res.total,
+        label: "Position",
+      },
+    }));
+    setFilterVersion((v) => v + 1);
+  };
+
+  const handleMaterialSearch = async (params: MaterialSearchParams) => {
+    if (activeBaseId === null) return;
+    const res = await api.searchMaterial(
+      activeBaseId,
+      sessionIdRef.current,
+      params
+    );
+    setHeaderFilters((prev) => ({
+      ...prev,
+      [activeBaseId]: {
+        filterId: res.filterId,
+        matched: res.matched,
+        total: res.total,
+        label: "Material",
       },
     }));
     setFilterVersion((v) => v + 1);
@@ -523,7 +719,7 @@ export function App() {
     activeHeaderFilter || filterByPosition
       ? [
           activeHeaderFilter
-            ? `Header: ${activeHeaderFilter.matched.toLocaleString()}`
+            ? `${activeHeaderFilter.label}: ${activeHeaderFilter.matched.toLocaleString()}`
             : null,
           filterByPosition ? "Position" : null,
         ]
@@ -551,6 +747,8 @@ export function App() {
               setGameTree(createEmptyTree());
               setCurrentNodeId("root");
               setSelectedGameNum(null);
+              setIsDirty(false);
+              setSaveStatus(null);
             }}
             onOpenLoadDialog={() => setLoadOpen(true)}
             tags={gameTree.tags}
@@ -583,7 +781,19 @@ export function App() {
           <NotationPane
             tree={gameTree}
             currentNodeId={currentNodeId}
+            isDirty={isDirty}
+            openBases={openBases}
+            activeBaseId={activeBaseId}
+            saveStatus={saveStatus}
+            saving={savingGame}
             onSelectNode={setCurrentNodeId}
+            onCommentChange={handleCommentChange}
+            onToggleNag={handleToggleNag}
+            onPromoteVariation={handlePromoteVariation}
+            onDeleteFromNode={handleDeleteFromNode}
+            onTruncateAfterNode={handleTruncateAfterNode}
+            onOpenHeadersDialog={() => setHeadersOpen(true)}
+            onSaveGame={handleSaveGame}
           />
         );
       case "explorer":
@@ -591,6 +801,10 @@ export function App() {
           <ExplorerPane
             activeTab={explorerTab}
             onChangeTab={setExplorerTab}
+            openBases={openBases}
+            activeBaseId={activeBaseId}
+            treeBaseId={treeBaseId}
+            onSelectTreeBase={setTreeBaseId}
             tree={treeData}
             treeLoading={treeLoading}
             treeSort={treeSort}
@@ -612,6 +826,7 @@ export function App() {
             bookMoves={bookMoves}
             bookLoading={bookLoading}
             onPlayMove={handlePlayMove}
+            onOpenTopGame={handleOpenTopGame}
           />
         );
       case "gamelist":
@@ -684,9 +899,19 @@ export function App() {
 
       <HeaderSearchDialog
         open={searchOpen}
+        currentFen={currentFen}
         onClose={() => setSearchOpen(false)}
-        onSubmit={handleHeaderSearch}
+        onSubmitHeader={handleHeaderSearch}
+        onSubmitPosition={handlePositionSearch}
+        onSubmitMaterial={handleMaterialSearch}
         onReset={handleResetFilter}
+      />
+
+      <GameHeadersDialog
+        open={headersOpen}
+        tags={gameTree.tags}
+        onClose={() => setHeadersOpen(false)}
+        onSaveTags={handleSaveTags}
       />
 
       <LoadPositionDialog
@@ -697,6 +922,8 @@ export function App() {
           setGameTree(tree);
           setCurrentNodeId(tree.rootId);
           setSelectedGameNum(null);
+          setIsDirty(true);
+          setSaveStatus(null);
           setEcoInfo({
             eco: tree.tags.ECO || "",
             name: tree.tags.Opening || "",
