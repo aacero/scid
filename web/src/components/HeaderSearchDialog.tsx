@@ -5,11 +5,13 @@ import type {
   MaterialSearchParams,
   PositionSearchParams,
 } from "../api/types";
+import { NameAutocompleteInput } from "./NameAutocompleteInput";
 
 type SearchTab = "header" | "position" | "material";
 
 interface HeaderSearchDialogProps {
   open: boolean;
+  baseId: number | null;
   currentFen: string;
   onClose: () => void;
   onSubmitHeader: (params: HeaderSearchParams) => Promise<void>;
@@ -131,6 +133,7 @@ const PIECE_ROWS: {
 
 export function HeaderSearchDialog({
   open,
+  baseId,
   currentFen,
   onClose,
   onSubmitHeader,
@@ -318,43 +321,56 @@ export function HeaderSearchDialog({
             <div className="form-grid">
               <label className="field" style={{ gridColumn: "span 2" }}>
                 Player (either color)
-                <input
+                <NameAutocompleteInput
+                  baseId={baseId}
+                  nameType="player"
                   value={player}
-                  onChange={(e) => setPlayer(e.target.value)}
-                  placeholder='e.g. Carlsen or "Carlsen, Magnus"'
+                  onChange={setPlayer}
+                  placeholder='e.g. Tal, M*  or  "Tal, Mikhail"  or  Carlsen'
                 />
+                <span className="field-hint">
+                  Use <code>*</code> / <code>?</code> for anchored wildcards (e.g. <code>Tal, M*</code>), quotes for exact match, or plain text for substring.
+                </span>
               </label>
 
               <label className="field">
                 White
-                <input
+                <NameAutocompleteInput
+                  baseId={baseId}
+                  nameType="player"
                   value={white}
-                  onChange={(e) => setWhite(e.target.value)}
+                  onChange={setWhite}
                   placeholder="White player"
                 />
               </label>
               <label className="field">
                 Black
-                <input
+                <NameAutocompleteInput
+                  baseId={baseId}
+                  nameType="player"
                   value={black}
-                  onChange={(e) => setBlack(e.target.value)}
+                  onChange={setBlack}
                   placeholder="Black player"
                 />
               </label>
 
               <label className="field">
                 Event
-                <input
+                <NameAutocompleteInput
+                  baseId={baseId}
+                  nameType="event"
                   value={event}
-                  onChange={(e) => setEvent(e.target.value)}
+                  onChange={setEvent}
                   placeholder="Tournament / Event"
                 />
               </label>
               <label className="field">
                 Site
-                <input
+                <NameAutocompleteInput
+                  baseId={baseId}
+                  nameType="site"
                   value={site}
-                  onChange={(e) => setSite(e.target.value)}
+                  onChange={setSite}
                   placeholder="City / Country"
                 />
               </label>

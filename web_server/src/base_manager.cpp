@@ -1331,4 +1331,156 @@ nlohmann::json BaseManager::lookupEco(const std::string& fen,
 	};
 }
 
+namespace {
+
+bool globMatchNameIcase(std::string_view text, std::string_view pat) {
+	size_t ti = 0, pi = 0;
+	size_t starIdx = std::string_view::npos;
+	size_t matchTi = 0;
+	auto lower = [](char c) {
+		return static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+	};
+
+	while (ti < text.size()) {
+		if (pi < pat.size() &&
+		    (pat[pi] == '?' || lower(pat[pi]) == lower(text[ti]))) {
+			++ti;
+			++pi;
+		} else if (pi < pat.size() && pat[pi] == '*') {
+			starIdx = pi++;
+			matchTi = ti;
+		} else if (starIdx != std::string_view::npos) {
+			pi = starIdx + 1;
+			ti = ++matchTi;
+		} else {
+			return false;
+		}
+	}
+	while (pi < pat.size() && pat[pi] == '*') {
+		++pi;
+	}
+	return pi == pat.size();
+}
+
+bool startsWithIcase(std::string_view text, std::string_view prefix) {
+	if (prefix.size() > text.size()) return false;
+	for (size_t i = 0; i < prefix.size(); ++i) {
+		if (std::tolower(static_cast<unsigned char>(text[i])) !=
+		    std::tolower(static_cast<unsigned char>(prefix[i]))) {
+			return false;
+		}
+	}
+	return true;
+}
+
+} // namespace
+
+nlohmann::json BaseManager::suggestNames(int baseId, const std::string& type,
+                                         const std::string& query, size_t limit,
+                                         std::string& errorOut,
+                                         int& httpStatus) {
+	auto mb = getBase(baseId);
+	if (!mb) {
+		httpStatus = 404;
+		errorOut = "Base not found";
+		return nullptr;
+	}
+
+	std::string t = type;
+	std::transform(t.begin(), t.end(), t.begin(), ::tolower);
+	nameT nt = NAME_PLAYER;
+	if (t.empty() || t == "player" || t == "white" || t == "black") {
+		nt = NAME_PLAYER;
+		t = "player";
+	} else if (t == "event") {
+		nt = NAME_EVENT;
+	} else if (t == "site") {
+		nt = NAME_SITE;
+	} else if (t == "round") {
+		nt = NAME_ROUND;
+	} else {
+		httpStatus = 400;
+		errorOut = "Invalid name type: " + type;
+		return nullptr;
+	}
+
+	limit = std::clamp<size_t>(limit, 1, 50);
+
+	// Trim whitespace and optional outer quotes for suggestion matching
+	std::string q = query;
+	auto isSpace = [](unsigned char ch) { return std::isspace(ch) != 0; };
+	while (!q.empty() && isSpace(static_cast<unsigned char>(q.front()))) q.erase(q.begin());
+	while (!q.empty() && isSpace(static_cast<unsigned char>(q.back()))) q.pop_back();
+	if (q.size() >= 2 && q.front() == '"' && q.back() == '"') {
+		q = q.substr(1, q.size() - 2);
+	}
+	const bool useGlob = (q.find_first_of("*?") != std::string::npos);
+
+	std::lock_guard<std::mutex> lock(mb->mu);
+	const NameBase* nb = mb->base->getNameBase();
+	const idNumberT n = nb->GetNumNames(nt);
+
+	struct NameCand {
+		int tier; // 0 = exact/prefix/glob match, 1 = substring match
+		uint freq;
+		const char* name;
+	};
+	auto better = [](const NameCand& a, const NameCand& b) {
+		if (a.tier != b.tier) return a.tier < b.tier;
+		if (a.freq != b.freq) return a.freq > b.freq;
+		return std::strcmp(a.name, b.name) < 0;
+	};
+
+	std::vector<NameCand> best;
+	best.reserve(limit + 1);
+
+	for (idNumberT id = 0; id < n; ++id) {
+		const char* name = nb->GetName(nt, id);
+		if (!name || name[0] == '\0') continue;
+
+		int tier = -1;
+		if (q.empty()) {
+			tier = 0;
+		} else if (useGlob) {
+			if (globMatchNameIcase(name, q)) tier = 0;
+		} else if (startsWithIcase(name, q)) {
+			tier = 0;
+		} else if (strAlphaContains(name, q.c_str())) {
+			tier = 1;
+		}
+		if (tier < 0) continue;
+
+		uint freq = mb->base->getNameFreq(nt, id);
+		if (freq == 0) continue;
+
+		NameCand cand{tier, freq, name};
+		if (best.size() < limit) {
+			best.push_back(cand);
+			if (best.size() == limit) {
+				std::sort(best.begin(), best.end(), better);
+			}
+		} else if (better(cand, best.back())) {
+			auto it = std::upper_bound(best.begin(), best.end(), cand, better);
+			best.insert(it, cand);
+			best.pop_back();
+		}
+	}
+	if (best.size() < limit) {
+		std::sort(best.begin(), best.end(), better);
+	}
+
+	nlohmann::json matches = nlohmann::json::array();
+	for (const auto& c : best) {
+		matches.push_back({{"name", c.name}, {"count", c.freq}});
+	}
+
+	httpStatus = 200;
+	return nlohmann::json{
+	    {"baseId", baseId},
+	    {"type", t},
+	    {"query", q},
+	    {"matches", std::move(matches)},
+	};
+}
+
 } // namespace scidweb

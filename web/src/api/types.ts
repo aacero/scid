@@ -261,3 +261,15 @@ export interface SaveGameResponse {
   replaced: boolean;
   game: GameDetailResponse;
 }
+
+export interface NameSuggestion {
+  name: string;
+  count: number;
+}
+
+export interface NameSuggestionsResponse {
+  baseId: number;
+  type: string;
+  query: string;
+  matches: NameSuggestion[];
+}

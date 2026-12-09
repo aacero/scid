@@ -3,6 +3,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { api } from "../api/client";
 import type { GameRow } from "../api/types";
 import { PaneDragHandle } from "./DockWorkspace";
+import { NameAutocompleteInput } from "./NameAutocompleteInput";
 
 interface GameListPaneProps {
   baseId: number | null;
@@ -191,13 +192,17 @@ export function GameListPane({
             }}
             style={{ display: "flex", gap: 4, alignItems: "center" }}
           >
-            <input
-              type="search"
+            <NameAutocompleteInput
+              baseId={baseId}
+              nameType="player"
+              inputType="search"
               className="quick-input"
-              placeholder="Quick player filter…"
+              placeholder="Player (e.g. Tal, M*)…"
               value={quickPlayer}
-              onChange={(e) => setQuickPlayer(e.target.value)}
+              onChange={setQuickPlayer}
+              onSelectSuggestion={(val) => onQuickPlayerSearch(val)}
               disabled={baseId === null}
+              aria-label="Quick player filter"
             />
             <button type="submit" className="btn" disabled={baseId === null}>
               Find

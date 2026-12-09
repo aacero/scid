@@ -899,6 +899,7 @@ export function App() {
 
       <HeaderSearchDialog
         open={searchOpen}
+        baseId={activeBaseId}
         currentFen={currentFen}
         onClose={() => setSearchOpen(false)}
         onSubmitHeader={handleHeaderSearch}

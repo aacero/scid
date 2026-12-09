@@ -9,6 +9,7 @@ import type {
   HeaderSearchResponse,
   HealthResponse,
   MaterialSearchParams,
+  NameSuggestionsResponse,
   OpenBase,
   PositionSearchParams,
   SaveGameResponse,
@@ -135,6 +136,23 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ sessionId }),
+    });
+  },
+
+  suggestNames(
+    baseId: number,
+    type: "player" | "event" | "site" | "round",
+    q: string,
+    limit = 15,
+    signal?: AbortSignal
+  ): Promise<NameSuggestionsResponse> {
+    const qs = new URLSearchParams({
+      type,
+      q,
+      limit: String(limit),
+    });
+    return reqJson(`${BASE_URL}/bases/${baseId}/names?${qs.toString()}`, {
+      signal,
     });
   },
 

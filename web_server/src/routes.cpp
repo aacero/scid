@@ -328,6 +328,22 @@ void registerRoutes(httplib::Server& server, BaseManager& bases,
 		sendJson(res, status, out);
 	});
 
+	// NameBase autocomplete suggestions (player / event / site / round)
+	server.Get(R"(/api/v1/bases/(\d+)/names)", [&](const httplib::Request& req, httplib::Response& res) {
+		int baseId = std::stoi(req.matches[1]);
+		std::string type = req.has_param("type") ? req.get_param_value("type") : "player";
+		std::string q = req.has_param("q") ? req.get_param_value("q") : "";
+		size_t limit = parseSizeParam(req, "limit", 15);
+		std::string err;
+		int status = 200;
+		auto out = bases.suggestNames(baseId, type, q, limit, err, status);
+		if (out.is_null()) {
+			sendError(res, status, err);
+			return;
+		}
+		sendJson(res, status, out);
+	});
+
 	// Opening Tree query
 	server.Post(R"(/api/v1/bases/(\d+)/tree)", [&](const httplib::Request& req, httplib::Response& res) {
 		int baseId = std::stoi(req.matches[1]);

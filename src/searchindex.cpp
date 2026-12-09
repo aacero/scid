@@ -20,11 +20,42 @@
 #include "misc.h"
 #include "scidbase.h"
 #include <algorithm>
+#include <cctype>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace {
+
+// Case-insensitive anchored glob matching supporting '*' (any chars) and '?' (single char).
+bool globMatchIcase(std::string_view text, std::string_view pat) {
+	size_t ti = 0, pi = 0;
+	size_t starIdx = std::string_view::npos;
+	size_t matchTi = 0;
+	auto lower = [](char c) {
+		return static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+	};
+
+	while (ti < text.size()) {
+		if (pi < pat.size() &&
+		    (pat[pi] == '?' || lower(pat[pi]) == lower(text[ti]))) {
+			++ti;
+			++pi;
+		} else if (pi < pat.size() && pat[pi] == '*') {
+			starIdx = pi++;
+			matchTi = ti;
+		} else if (starIdx != std::string_view::npos) {
+			pi = starIdx + 1;
+			ti = ++matchTi;
+		} else {
+			return false;
+		}
+	}
+	while (pi < pat.size() && pat[pi] == '*') {
+		++pi;
+	}
+	return pi == pat.size();
+}
 
 class SearchName {
 	const scidBaseT* base_;
@@ -46,6 +77,8 @@ public:
 		bool exact = (l > 2 && pattern[l -1] == '"' && pattern[0] == '"');
 		if (exact) {
 			Init_exact(n, name_type, pattern.substr(1, l -2));
+		} else if (pattern.find_first_of("*?") != std::string::npos) {
+			Init_glob(n, name_type, pattern);
 		} else {
 			Init_icase_ignoreSpaces(n, name_type, pattern.c_str());
 		}
@@ -56,6 +89,14 @@ public:
 		for (idNumberT i=0; i < n; i++) {
 			const char* name = nb->GetName (name_type, i);
 			mask_[i] = (name == pattern);
+		}
+	}
+
+	void Init_glob (idNumberT n, nameT name_type, std::string_view pattern) {
+		const NameBase* nb = base_->getNameBase();
+		for (idNumberT i=0; i < n; i++) {
+			const char* name = nb->GetName (name_type, i);
+			mask_[i] = globMatchIcase(name, pattern);
 		}
 	}
 

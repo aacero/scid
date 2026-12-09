@@ -136,6 +136,11 @@ public:
 	/// Look up ECO code and opening name for any FEN.
 	nlohmann::json lookupEco(const std::string& fen, std::string& errorOut) const;
 
+	/// Suggest matching player/event/site/round names ranked by game count.
+	nlohmann::json suggestNames(int baseId, const std::string& type,
+	                            const std::string& query, size_t limit,
+	                            std::string& errorOut, int& httpStatus);
+
 private:
 	struct ManagedBase {
 		int id = 0;

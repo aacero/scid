@@ -295,3 +295,60 @@ TEST(BaseManagerAdvanced, PositionMaterialTopGamesAndSi5Save) {
 
 	fs::remove_all(dir);
 }
+
+TEST(SearchWildcardsAndAutocomplete, AnchoredGlobAndNameSuggestions) {
+	auto dir = makeTempDir("glob_names");
+	{
+		std::ofstream pgn(dir / "players.pgn");
+		pgn << "[Event \"Riga\"]\n[White \"Tal, Mikhail\"]\n[Black \"Spassky, Boris\"]\n[Result \"1-0\"]\n\n1. e4 e5 1-0\n\n"
+		    << "[Event \"Riga\"]\n[White \"Tal, Mikhail\"]\n[Black \"Botvinnik, Mikhail\"]\n[Result \"1-0\"]\n\n1. e4 c5 1-0\n\n"
+		    << "[Event \"Moscow\"]\n[White \"Tal, Mihail\"]\n[Black \"Keres, Paul\"]\n[Result \"1/2-1/2\"]\n\n1. e4 e5 1/2-1/2\n\n"
+		    << "[Event \"Open\"]\n[White \"Vymetal, Milan\"]\n[Black \"Catal, Metin\"]\n[Result \"0-1\"]\n\n1. d4 d5 0-1\n";
+	}
+
+	scidweb::ServerConfig cfg;
+	cfg.dbDirs = {dir};
+	scidweb::BaseManager mgr(cfg);
+	std::string err;
+	int status = 0;
+	auto opened = mgr.openBase("players.pgn", err, status);
+	ASSERT_FALSE(opened.is_null()) << err;
+	int baseId = opened["baseId"];
+
+	// Anchored glob: "Tal, M*" matches Mikhail + Mihail (3 games) and excludes Vymetal/Catal!
+	scidweb::HeaderSearchQuery q1;
+	q1.player = "Tal, M*";
+	auto r1 = mgr.searchHeader(baseId, "g1", q1, err, status);
+	ASSERT_FALSE(r1.is_null()) << err;
+	EXPECT_EQ(r1["matched"], 3);
+
+	// Single-char '?' glob: "Tal, M?hail" matches only "Tal, Mihail" (1 game)
+	scidweb::HeaderSearchQuery q2;
+	q2.player = "Tal, M?hail";
+	auto r2 = mgr.searchHeader(baseId, "g1", q2, err, status);
+	ASSERT_FALSE(r2.is_null()) << err;
+	EXPECT_EQ(r2["matched"], 1);
+
+	// Unquoted substring (backwards compatible): "Tal, M" matches all 4 games (including Vymetal/Catal)
+	scidweb::HeaderSearchQuery q3;
+	q3.player = "Tal, M";
+	auto r3 = mgr.searchHeader(baseId, "g1", q3, err, status);
+	ASSERT_FALSE(r3.is_null()) << err;
+	EXPECT_EQ(r3["matched"], 4);
+
+	// Autocomplete: prefix matches ("Tal, Mikhail" count=2, "Tal, Mihail" count=1) come before substring ("Vymetal, Milan")
+	auto sug = mgr.suggestNames(baseId, "player", "Tal, M", 10, err, status);
+	ASSERT_FALSE(sug.is_null()) << err;
+	ASSERT_GE(sug["matches"].size(), 3u);
+	EXPECT_EQ(sug["matches"][0]["name"], "Tal, Mikhail");
+	EXPECT_EQ(sug["matches"][0]["count"], 2);
+	EXPECT_EQ(sug["matches"][1]["name"], "Tal, Mihail");
+	EXPECT_EQ(sug["matches"][1]["count"], 1);
+
+	// Autocomplete with glob "Tal, M*" excludes Vymetal & Catal
+	auto sugGlob = mgr.suggestNames(baseId, "player", "Tal, M*", 10, err, status);
+	ASSERT_FALSE(sugGlob.is_null()) << err;
+	EXPECT_EQ(sugGlob["matches"].size(), 2u);
+
+	fs::remove_all(dir);
+}
